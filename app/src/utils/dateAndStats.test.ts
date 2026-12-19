@@ -9,7 +9,15 @@ import {
 import type { DailySummary, ExamCountdown, FocusSession, StudyTask, Subject } from '../types/models';
 import { buildWidgetSnapshot } from './widgetBridge';
 import { buildApkCandidateUrls, compareVersions } from './updater';
-import { generateRandomPin, validateCustomPin, verifyLockPin } from './focusGuard';
+import {
+  filterInstalledApps,
+  generateRandomPin,
+  normalizeLockMotto,
+  validateCustomPin,
+  verifyLockPin,
+  type InstalledAppInfo,
+} from './focusGuard';
+import { createDefaultSettings, DEFAULT_LOCK_MOTTO } from '../db/defaults';
 
 describe('computeFocusTiming 时间戳防漂移计算', () => {
   it('模拟锁屏跨后台 2 分钟，精确还原经过秒数与剩余秒数', () => {
@@ -242,5 +250,40 @@ describe('强制专注纯数字密码锁校验', () => {
     expect(pin).toMatch(/^\d{6}$/);
     expect(verifyLockPin(pin, pin)).toBe(true);
     expect(verifyLockPin('000000', pin === '000000' ? '111111' : pin)).toBe(false);
+  });
+});
+
+describe('锁屏激励语、允许应用筛选与默认设置兼容', () => {
+  it('规范化锁屏激励语（空值回退默认、超长截断、多空白折叠）', () => {
+    expect(normalizeLockMotto('   ', DEFAULT_LOCK_MOTTO)).toBe(DEFAULT_LOCK_MOTTO);
+    expect(normalizeLockMotto('  稳住   心态  ', DEFAULT_LOCK_MOTTO)).toBe('稳住 心态');
+    expect(normalizeLockMotto('学'.repeat(80), DEFAULT_LOCK_MOTTO, 60).length).toBe(60);
+  });
+
+  it('按分类与关键词筛选已安装应用', () => {
+    const mockApps: InstalledAppInfo[] = [
+      { packageName: 'com.jiongji.andriod.card', appName: '百词斩', isSystemApp: false },
+      { packageName: 'com.android.calculator2', appName: '计算器', isSystemApp: true },
+      { packageName: 'com.youdao.dict', appName: '网易有道词典', isSystemApp: false },
+    ];
+    expect(filterInstalledApps(mockApps, '', 'user').map((a) => a.appName)).toEqual([
+      '百词斩',
+      '网易有道词典',
+    ]);
+    expect(filterInstalledApps(mockApps, '', 'system').map((a) => a.appName)).toEqual(['计算器']);
+    expect(filterInstalledApps(mockApps, 'youdao', 'all').map((a) => a.appName)).toEqual([
+      '网易有道词典',
+    ]);
+    expect(filterInstalledApps(mockApps, '词典', 'user').map((a) => a.appName)).toEqual([
+      '网易有道词典',
+    ]);
+  });
+
+  it('默认设置不包含白噪音字段且包含默认激励语与空允许应用列表', () => {
+    const defaults = createDefaultSettings() as unknown as Record<string, unknown>;
+    expect('defaultWhiteNoise' in defaults).toBe(false);
+    expect('whiteNoiseVolume' in defaults).toBe(false);
+    expect(defaults.focusLockMotto).toBe(DEFAULT_LOCK_MOTTO);
+    expect(defaults.focusAllowedApps).toEqual([]);
   });
 });

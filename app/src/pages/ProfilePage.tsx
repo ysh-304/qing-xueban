@@ -5,10 +5,12 @@ import {
   Download,
   FileSpreadsheet,
   Flame,
+  Grid2x2Check,
   HardDrive,
   LayoutTemplate,
   LockKeyhole,
   Moon,
+  Quote,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -23,9 +25,13 @@ import { ModalShell } from '../components/ModalShell';
 import { SubjectManagerModal } from '../components/SubjectManagerModal';
 import { AutoUpdateCard } from '../components/AutoUpdateCard';
 import { PinLockModal } from '../components/PinLockModal';
+import { LockMottoModal } from '../components/LockMottoModal';
+import { AllowedAppsModal } from '../components/AllowedAppsModal';
+import { DEFAULT_LOCK_MOTTO } from '../db/defaults';
 import {
   checkFocusGuardPermissions,
   openFocusOverlaySettings,
+  openFocusUsageAccessSettings,
   requestFocusNotificationPermission,
 } from '../utils/focusGuard';
 import { APP_VERSION } from '../constants/version';
@@ -69,11 +75,57 @@ export function ProfilePage({
 
   const [subjectModalOpen, setSubjectModalOpen] = useState(false);
   const [pinModalOpen, setPinModalOpen] = useState(false);
-  const [guardPerms, setGuardPerms] = useState({ notificationGranted: false, overlayGranted: false });
+  const [mottoModalOpen, setMottoModalOpen] = useState(false);
+  const [allowedAppsModalOpen, setAllowedAppsModalOpen] = useState(false);
+  const [guardPerms, setGuardPerms] = useState({
+    notificationGranted: false,
+    overlayGranted: false,
+    usageStatsGranted: false,
+  });
+
+  const lockMotto = (settings.focusLockMotto ?? '').trim() || DEFAULT_LOCK_MOTTO;
+  const allowedApps = settings.focusAllowedApps ?? [];
 
   useEffect(() => {
     void checkFocusGuardPermissions().then(setGuardPerms);
   }, []);
+
+  const handleRequestUsageAccess = async (): Promise<boolean> => {
+    const ok = await openFocusUsageAccessSettings();
+    setGuardPerms((p) => ({ ...p, usageStatsGranted: ok }));
+    toast(ok ? '已开启应用识别权限（白名单）' : '未开启应用识别权限', ok ? 'success' : 'warning');
+    return ok;
+  };
+
+  const handleToggleForceLockDefault = async () => {
+    if (settings.forceLockDefault) {
+      await updateSettings({ forceLockDefault: false });
+      toast('已关闭强制锁手机记忆状态', 'info');
+      return;
+    }
+    if (Capacitor.isNativePlatform()) {
+      const perms = await checkFocusGuardPermissions();
+      setGuardPerms(perms);
+      if (!perms.overlayGranted) {
+        const ok = await openFocusOverlaySettings();
+        setGuardPerms((p) => ({ ...p, overlayGranted: ok }));
+        if (!ok) {
+          toast('需开启「显示在其他应用上层」权限才能启用强制锁机', 'warning');
+          return;
+        }
+      }
+      if (!perms.notificationGranted) {
+        const n = await requestFocusNotificationPermission();
+        setGuardPerms((p) => ({ ...p, notificationGranted: n }));
+      }
+    }
+    if ((settings.focusLockPinMode ?? 'custom') === 'custom' && !settings.focusLockPin) {
+      setPinModalOpen(true);
+      return;
+    }
+    await updateSettings({ strictModeDefault: true, forceLockDefault: true });
+    toast('已开启强制锁手机（自动记忆上次状态）', 'success');
+  };
 
   const [tplModalOpen, setTplModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -283,10 +335,23 @@ export function ProfilePage({
 
         {[
           {
-            label: '默认开启严格专注模式',
+            label: '严格专注模式（自动记忆上次状态）',
             sub: '防止学一半切出去刷短视频不自知',
-            checked: settings.strictModeDefault,
-            toggle: () => void updateSettings({ strictModeDefault: !settings.strictModeDefault }),
+            checked: Boolean(settings.strictModeDefault || settings.forceLockDefault),
+            toggle: () => {
+              const next = !(settings.strictModeDefault || settings.forceLockDefault);
+              void updateSettings(
+                next
+                  ? { strictModeDefault: true }
+                  : { strictModeDefault: false, forceLockDefault: false },
+              );
+            },
+          },
+          {
+            label: '强制锁手机（自动记忆上次状态）',
+            sub: '定时专注切出即锁屏，仅纯数字密码解锁',
+            checked: Boolean(settings.forceLockDefault),
+            toggle: () => void handleToggleForceLockDefault(),
           },
           {
             label: '专注结束提示音',
@@ -360,8 +425,50 @@ export function ProfilePage({
             {settings.focusLockPin ? '修改专注锁屏密码（已设置）' : '设置 4~6 位专注锁屏密码'}
           </button>
 
+          <div className="space-y-2 pt-0.5">
+            <button
+              type="button"
+              onClick={() => setMottoModalOpen(true)}
+              className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left transition hover:border-blue-300 dark:border-slate-700 dark:bg-slate-800/70"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  <Quote className="h-3.5 w-3.5 text-blue-600 dark:text-sky-400" />
+                  <span>编辑锁屏激励语</span>
+                </div>
+                <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                  {lockMotto}
+                </div>
+              </div>
+              <span className="shrink-0 text-[11px] font-semibold text-blue-700 dark:text-sky-400">
+                编辑
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAllowedAppsModalOpen(true)}
+              className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left transition hover:border-violet-300 dark:border-slate-700 dark:bg-slate-800/70"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  <Grid2x2Check className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+                  <span>管理锁机允许使用的应用（已选 {allowedApps.length} 个）</span>
+                </div>
+                <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                  {allowedApps.length > 0
+                    ? allowedApps.slice(0, 3).map((a) => a.appName).join('、')
+                    : '读取手机已安装应用，设置白名单'}
+                </div>
+              </div>
+              <span className="shrink-0 text-[11px] font-semibold text-violet-700 dark:text-violet-400">
+                选择
+              </span>
+            </button>
+          </div>
+
           {Capacitor.isNativePlatform() && (
-            <div className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
+            <div className="grid grid-cols-3 gap-1.5 pt-1 text-[10px]">
               <button
                 type="button"
                 onClick={async () => {
@@ -369,13 +476,13 @@ export function ProfilePage({
                   setGuardPerms((p) => ({ ...p, notificationGranted: ok }));
                   toast(ok ? '已开启通知提醒权限' : '请在系统设置允许通知', ok ? 'success' : 'warning');
                 }}
-                className={`rounded-xl border px-2.5 py-2 font-medium ${
+                className={`rounded-xl border px-1.5 py-2 font-medium ${
                   guardPerms.notificationGranted
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
                     : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'
                 }`}
               >
-                {guardPerms.notificationGranted ? '✓ 通知预警已开启' : '开启通知预警权限'}
+                {guardPerms.notificationGranted ? '✓ 通知预警' : '通知预警'}
               </button>
               <button
                 type="button"
@@ -384,13 +491,24 @@ export function ProfilePage({
                   setGuardPerms((p) => ({ ...p, overlayGranted: ok }));
                   toast(ok ? '已开启悬浮窗锁屏权限' : '未开启悬浮窗权限', ok ? 'success' : 'warning');
                 }}
-                className={`rounded-xl border px-2.5 py-2 font-medium ${
+                className={`rounded-xl border px-1.5 py-2 font-medium ${
                   guardPerms.overlayGranted
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
                     : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'
                 }`}
               >
-                {guardPerms.overlayGranted ? '✓ 强制锁屏已授权' : '开启悬浮窗锁屏权限'}
+                {guardPerms.overlayGranted ? '✓ 悬浮窗锁屏' : '悬浮窗锁屏'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleRequestUsageAccess()}
+                className={`rounded-xl border px-1.5 py-2 font-medium ${
+                  guardPerms.usageStatsGranted
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'
+                }`}
+              >
+                {guardPerms.usageStatsGranted ? '✓ 应用识别' : '应用识别(白名单)'}
               </button>
             </div>
           )}
@@ -570,6 +688,28 @@ export function ProfilePage({
       <SubjectManagerModal
         open={subjectModalOpen}
         onClose={() => setSubjectModalOpen(false)}
+      />
+
+      <LockMottoModal
+        open={mottoModalOpen}
+        value={lockMotto}
+        onClose={() => setMottoModalOpen(false)}
+        onSave={async (motto) => {
+          await updateSettings({ focusLockMotto: motto });
+          toast('锁屏激励语已保存', 'success');
+        }}
+      />
+
+      <AllowedAppsModal
+        open={allowedAppsModalOpen}
+        selected={allowedApps}
+        usageStatsGranted={guardPerms.usageStatsGranted}
+        onRequestUsageAccess={handleRequestUsageAccess}
+        onClose={() => setAllowedAppsModalOpen(false)}
+        onSave={async (apps) => {
+          await updateSettings({ focusAllowedApps: apps });
+          toast(`已保存 ${apps.length} 个锁机允许应用`, 'success');
+        }}
       />
 
       <PinLockModal

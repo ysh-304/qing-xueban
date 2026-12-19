@@ -1,16 +1,21 @@
 package com.qingxueban.app.focus;
 
+import android.app.AppOpsManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.app.usage.UsageEvents;
+import android.app.usage.UsageStatsManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.media.AudioAttributes;
+import android.media.AudioManager;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
@@ -18,23 +23,31 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.Process;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.core.app.NotificationCompat;
 
 import com.qingxueban.app.MainActivity;
 import com.qingxueban.app.R;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 public class FocusGuardService extends Service {
     public static final String ACTION_START = "com.qingxueban.app.focus.START";
@@ -52,8 +65,13 @@ public class FocusGuardService extends Service {
     public static final String EXTRA_LEAVE_GRACE_SEC = "leaveGraceSec";
     public static final String EXTRA_LOCK_PIN = "lockPin";
     public static final String EXTRA_PIN_MODE = "pinMode";
+    public static final String EXTRA_LOCK_MOTTO = "lockMotto";
+    public static final String EXTRA_ALLOWED_PACKAGES = "allowedPackages";
+    public static final String EXTRA_ALLOWED_APP_NAMES = "allowedAppNames";
     public static final String EXTRA_SOUND_ENABLED = "soundEnabled";
     public static final String EXTRA_VIBRATE_ENABLED = "vibrateEnabled";
+
+    private static final String DEFAULT_LOCK_MOTTO = "此刻稳住心神，离目标就更近一步";
 
     public static final String PREFS_NAME = "qxb_focus_guard_prefs";
     public static final String KEY_DISTRACTION_COUNT = "distractionCount";
@@ -84,6 +102,12 @@ public class FocusGuardService extends Service {
     private int leaveGraceSec = 20;
     private String lockPin = "";
     private String pinMode = "custom";
+    private String lockMotto = DEFAULT_LOCK_MOTTO;
+    private final Set<String> allowedPackages = new HashSet<>();
+    private final List<String> allowedPkgList = new ArrayList<>();
+    private final List<String> allowedNameList = new ArrayList<>();
+    private String lastKnownForegroundPkg = "";
+    private boolean inAllowedApp = false;
     private boolean soundEnabled = true;
     private boolean vibrateEnabled = true;
 
@@ -139,6 +163,26 @@ public class FocusGuardService extends Service {
             leaveGraceSec = Math.max(5, intent.getIntExtra(EXTRA_LEAVE_GRACE_SEC, 20));
             lockPin = safeStr(intent.getStringExtra(EXTRA_LOCK_PIN), "");
             pinMode = safeStr(intent.getStringExtra(EXTRA_PIN_MODE), "custom");
+            lockMotto = safeStr(intent.getStringExtra(EXTRA_LOCK_MOTTO), DEFAULT_LOCK_MOTTO);
+            allowedPackages.clear();
+            allowedPkgList.clear();
+            allowedNameList.clear();
+            String[] pkgs = intent.getStringArrayExtra(EXTRA_ALLOWED_PACKAGES);
+            String[] names = intent.getStringArrayExtra(EXTRA_ALLOWED_APP_NAMES);
+            if (pkgs != null) {
+                for (int i = 0; i < pkgs.length; i++) {
+                    String p = pkgs[i] == null ? "" : pkgs[i].trim();
+                    if (p.isEmpty() || allowedPackages.contains(p)) continue;
+                    allowedPackages.add(p);
+                    allowedPkgList.add(p);
+                    String n = (names != null && i < names.length && names[i] != null && !names[i].trim().isEmpty())
+                        ? names[i].trim()
+                        : p;
+                    allowedNameList.add(n);
+                }
+            }
+            lastKnownForegroundPkg = getPackageName();
+            inAllowedApp = false;
             soundEnabled = intent.getBooleanExtra(EXTRA_SOUND_ENABLED, true);
             vibrateEnabled = intent.getBooleanExtra(EXTRA_VIBRATE_ENABLED, true);
 
@@ -171,6 +215,8 @@ public class FocusGuardService extends Service {
             updateOngoingNotification("专注进行中 · " + taskTitle);
         } else if (ACTION_APP_FOREGROUND.equals(action)) {
             inForeground = true;
+            inAllowedApp = false;
+            lastKnownForegroundPkg = getPackageName();
             long now = System.currentTimeMillis();
             if (leftInteractiveAtMs > 0L) {
                 long leftMs = Math.max(0L, now - leftInteractiveAtMs);
@@ -220,11 +266,50 @@ public class FocusGuardService extends Service {
             return;
         }
 
-        // 熄屏听白噪音 / 写纸质题绝不误报分心
+        // 熄屏写纸质题或闭目休息绝不误报分心
         if (!isScreenInteractive()) {
             leftInteractiveAtMs = 0L;
             alertedThisLeave = false;
             return;
+        }
+
+        // 来电响铃或通话中自动临时豁免，避免拦截接听电话
+        if (isPhoneCallActive()) {
+            hideLockOverlay();
+            cancelAlertNotification();
+            leftInteractiveAtMs = 0L;
+            alertedThisLeave = false;
+            return;
+        }
+
+        // 白名单应用智能放行（需使用情况访问权限）
+        if (!allowedPackages.isEmpty() && hasUsageStatsPermission()) {
+            String fgPkg = detectForegroundPackage(now);
+            if (getPackageName().equals(fgPkg)) {
+                inAllowedApp = false;
+                leftInteractiveAtMs = 0L;
+                alertedThisLeave = false;
+                hideLockOverlay();
+                cancelAlertNotification();
+                return;
+            }
+            if (!fgPkg.isEmpty() && allowedPackages.contains(fgPkg)) {
+                inAllowedApp = true;
+                leftInteractiveAtMs = 0L;
+                alertedThisLeave = false;
+                hideLockOverlay();
+                cancelAlertNotification();
+                if (!isPaused) {
+                    updateOngoingNotification("白名单应用放行中 · " + remainText);
+                }
+                return;
+            }
+            if (inAllowedApp) {
+                inAllowedApp = false;
+                leftInteractiveAtMs = now;
+                alertedThisLeave = false;
+                return;
+            }
         }
 
         if (leftInteractiveAtMs == 0L) {
@@ -333,6 +418,7 @@ public class FocusGuardService extends Service {
             View content = LayoutInflater.from(this).inflate(R.layout.overlay_focus_lock, container, false);
             container.addView(content);
 
+            TextView tvMotto = content.findViewById(R.id.lock_motto_text);
             TextView tvTitle = content.findViewById(R.id.lock_task_title);
             overlayCountdownText = content.findViewById(R.id.lock_countdown_text);
             overlayMainPanel = content.findViewById(R.id.lock_main_panel);
@@ -340,9 +426,42 @@ public class FocusGuardService extends Service {
             TextView tvPinHint = content.findViewById(R.id.lock_pin_hint);
             overlayPinDisplay = content.findViewById(R.id.lock_pin_display);
             overlayPinError = content.findViewById(R.id.lock_pin_error);
+            View allowedSection = content.findViewById(R.id.lock_allowed_apps_section);
+            LinearLayout allowedContainer = content.findViewById(R.id.lock_allowed_apps_container);
 
-            tvTitle.setText(taskTitle);
+            tvMotto.setText(lockMotto);
+            tvTitle.setText("专注期间已锁定手机 · " + taskTitle);
             overlayCountdownText.setText(formatRemaining(System.currentTimeMillis()));
+
+            if (allowedSection != null && allowedContainer != null) {
+                allowedContainer.removeAllViews();
+                if (!allowedPkgList.isEmpty()) {
+                    allowedSection.setVisibility(View.VISIBLE);
+                    int padH = dpToPx(14);
+                    int padV = dpToPx(8);
+                    int marginR = dpToPx(8);
+                    for (int i = 0; i < allowedPkgList.size(); i++) {
+                        final String pkg = allowedPkgList.get(i);
+                        final String label = allowedNameList.get(i);
+                        TextView btn = new TextView(this);
+                        btn.setText(label);
+                        btn.setTextColor(Color.parseColor("#E0F2FE"));
+                        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                        btn.setBackgroundResource(R.drawable.focus_lock_secondary_btn);
+                        btn.setPadding(padH, padV, padH, padV);
+                        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        );
+                        lp.setMargins(0, 0, marginR, 0);
+                        btn.setLayoutParams(lp);
+                        btn.setOnClickListener(v -> launchAllowedAppFromOverlay(pkg));
+                        allowedContainer.addView(btn);
+                    }
+                } else {
+                    allowedSection.setVisibility(View.GONE);
+                }
+            }
             if ("random".equals(pinMode) && !lockPin.isEmpty()) {
                 tvPinHint.setText("请手动逐位输入本次防冲动口令：" + lockPin + "\n（不支持指纹与面容）");
             } else {
@@ -480,6 +599,115 @@ public class FocusGuardService extends Service {
             .putLong(KEY_DISTRACTION_TOTAL_MS, distractionTotalMs)
             .putBoolean(KEY_UNLOCKED_EARLY, unlockedEarlyByPin)
             .apply();
+    }
+
+    private void launchAllowedAppFromOverlay(String pkg) {
+        if (!hasUsageStatsPermission()) {
+            Toast.makeText(
+                this,
+                "请先返回轻学伴授予「使用情况访问权限」以安全放行允许应用",
+                Toast.LENGTH_LONG
+            ).show();
+            return;
+        }
+        try {
+            Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
+            if (launch == null) {
+                Toast.makeText(this, "未找到该应用的启动入口", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            lastKnownForegroundPkg = pkg;
+            inAllowedApp = true;
+            leftInteractiveAtMs = 0L;
+            alertedThisLeave = false;
+            hideLockOverlay();
+            cancelAlertNotification();
+            startActivity(launch);
+        } catch (Exception ignored) {
+            Toast.makeText(this, "暂时无法打开该应用", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private boolean hasUsageStatsPermission() {
+        try {
+            AppOpsManager appOps = (AppOpsManager) getSystemService(Context.APP_OPS_SERVICE);
+            if (appOps == null) return false;
+            int mode;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                mode = appOps.unsafeCheckOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    getPackageName()
+                );
+            } else {
+                //noinspection deprecation
+                mode = appOps.checkOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    getPackageName()
+                );
+            }
+            return mode == AppOpsManager.MODE_ALLOWED;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private String detectForegroundPackage(long nowMs) {
+        try {
+            UsageStatsManager usm = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
+            if (usm == null) return lastKnownForegroundPkg;
+            long windowMs = lastKnownForegroundPkg.isEmpty() ? 60_000L : 20_000L;
+            UsageEvents events = usm.queryEvents(nowMs - windowMs, nowMs);
+            if (events == null) return lastKnownForegroundPkg;
+
+            UsageEvents.Event event = new UsageEvents.Event();
+            String latestPkg = "";
+            long latestTime = 0L;
+            int targetType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                ? UsageEvents.Event.ACTIVITY_RESUMED
+                : UsageEvents.Event.MOVE_TO_FOREGROUND;
+
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event);
+                int type = event.getEventType();
+                if (type == targetType || type == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                    String pkg = event.getPackageName();
+                    if (pkg == null || pkg.isEmpty() || "com.android.systemui".equals(pkg)) continue;
+                    if (event.getTimeStamp() >= latestTime) {
+                        latestTime = event.getTimeStamp();
+                        latestPkg = pkg;
+                    }
+                }
+            }
+            if (!latestPkg.isEmpty()) {
+                lastKnownForegroundPkg = latestPkg;
+            }
+        } catch (Exception ignored) {
+        }
+        return lastKnownForegroundPkg;
+    }
+
+    private boolean isPhoneCallActive() {
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return false;
+            int mode = am.getMode();
+            return mode == AudioManager.MODE_RINGTONE
+                || mode == AudioManager.MODE_IN_CALL
+                || mode == AudioManager.MODE_IN_COMMUNICATION;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private int dpToPx(int dp) {
+        return Math.round(TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            dp,
+            getResources().getDisplayMetrics()
+        ));
     }
 
     private boolean isScreenInteractive() {

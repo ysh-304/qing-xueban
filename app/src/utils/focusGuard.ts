@@ -3,6 +3,14 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 export interface FocusGuardPermissions {
   notificationGranted: boolean;
   overlayGranted: boolean;
+  usageStatsGranted: boolean;
+}
+
+export interface InstalledAppInfo {
+  packageName: string;
+  appName: string;
+  isSystemApp: boolean;
+  iconDataUrl?: string;
 }
 
 export interface FocusGuardStats {
@@ -16,6 +24,9 @@ interface FocusGuardNative {
   checkPermissions(): Promise<FocusGuardPermissions>;
   requestNotificationPermission(): Promise<{ granted: boolean }>;
   openOverlaySettings(): Promise<{ granted: boolean }>;
+  openUsageAccessSettings(): Promise<{ granted: boolean }>;
+  listInstalledApps(): Promise<{ apps: InstalledAppInfo[] }>;
+  launchApp(options: { packageName: string }): Promise<{ ok: boolean }>;
   startGuard(options: {
     sessionId: string;
     taskTitle: string;
@@ -25,6 +36,9 @@ interface FocusGuardNative {
     leaveGraceSec: number;
     lockPin: string;
     pinMode: 'custom' | 'random';
+    lockMotto: string;
+    allowedPackages: string[];
+    allowedAppNames: string[];
     soundEnabled: boolean;
     vibrateEnabled: boolean;
   }): Promise<{ ok: boolean }>;
@@ -57,16 +71,44 @@ export function verifyLockPin(input: string, expected: string): boolean {
   return input.trim() === expected.trim();
 }
 
+export function normalizeLockMotto(raw: string | undefined, fallback: string, maxLen: number = 60): string {
+  const cleaned = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return fallback;
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
+export function filterInstalledApps(
+  apps: InstalledAppInfo[],
+  query: string,
+  category: 'user' | 'system' | 'all',
+): InstalledAppInfo[] {
+  const q = query.trim().toLowerCase();
+  return apps.filter((app) => {
+    if (category === 'user' && app.isSystemApp) return false;
+    if (category === 'system' && !app.isSystemApp) return false;
+    if (!q) return true;
+    return (
+      app.appName.toLowerCase().includes(q) ||
+      app.packageName.toLowerCase().includes(q)
+    );
+  });
+}
+
 export async function checkFocusGuardPermissions(): Promise<FocusGuardPermissions> {
   if (!Capacitor.isNativePlatform()) {
     const webGranted =
       typeof Notification !== 'undefined' ? Notification.permission === 'granted' : false;
-    return { notificationGranted: webGranted, overlayGranted: false };
+    return { notificationGranted: webGranted, overlayGranted: false, usageStatsGranted: false };
   }
   try {
-    return await FocusGuard.checkPermissions();
+    const res = await FocusGuard.checkPermissions();
+    return {
+      notificationGranted: Boolean(res.notificationGranted),
+      overlayGranted: Boolean(res.overlayGranted),
+      usageStatsGranted: Boolean(res.usageStatsGranted),
+    };
   } catch {
-    return { notificationGranted: false, overlayGranted: false };
+    return { notificationGranted: false, overlayGranted: false, usageStatsGranted: false };
   }
 }
 
@@ -98,6 +140,36 @@ export async function openFocusOverlaySettings(): Promise<boolean> {
   }
 }
 
+export async function openFocusUsageAccessSettings(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  try {
+    const res = await FocusGuard.openUsageAccessSettings();
+    return Boolean(res.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function listInstalledAndroidApps(): Promise<InstalledAppInfo[]> {
+  if (!Capacitor.isNativePlatform()) return [];
+  try {
+    const res = await FocusGuard.listInstalledApps();
+    return Array.isArray(res?.apps) ? res.apps : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function launchNativeApp(packageName: string): Promise<boolean> {
+  if (!Capacitor.isNativePlatform() || !packageName) return false;
+  try {
+    const res = await FocusGuard.launchApp({ packageName });
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
 export async function startNativeFocusGuard(options: {
   sessionId: string;
   taskTitle: string;
@@ -107,6 +179,9 @@ export async function startNativeFocusGuard(options: {
   leaveGraceSec: number;
   lockPin: string;
   pinMode: 'custom' | 'random';
+  lockMotto: string;
+  allowedPackages: string[];
+  allowedAppNames: string[];
   soundEnabled: boolean;
   vibrateEnabled: boolean;
 }): Promise<void> {

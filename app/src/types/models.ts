@@ -7,11 +7,14 @@ export type PeerReviewStatus = 'none' | 'pending' | 'approved' | 'rejected';
 /** 计时模式 */
 export type FocusMode = 'pomodoro' | 'stopwatch' | 'countdown' | 'micro5';
 
-/** 白噪音类型 */
-export type WhiteNoiseType = 'none' | 'rain' | 'library' | 'tick';
-
 /** 主题偏好 */
 export type ThemeMode = 'light' | 'dark' | 'system';
+
+/** 强制锁机期间允许使用的应用条目 */
+export interface AllowedAppItem {
+  packageName: string;
+  appName: string;
+}
 
 /** 科目/标签 */
 export interface Subject {
@@ -158,11 +161,11 @@ export interface AppSettings {
   forceLockDefault?: boolean;
   focusLockPinMode?: 'custom' | 'random';
   focusLockPin?: string;
+  focusLockMotto?: string;
+  focusAllowedApps?: AllowedAppItem[];
   leaveGraceSec: number;
   soundEnabled: boolean;
   vibrateEnabled: boolean;
-  defaultWhiteNoise: WhiteNoiseType;
-  whiteNoiseVolume: number;
   protectCardMonthKey: string;
   protectCardsRemaining: number;
   // [V2 预留]
@@ -190,6 +193,8 @@ export interface ActiveFocusState {
   forceLock?: boolean;
   activeLockPin?: string;
   activeLockPinMode?: 'custom' | 'random';
+  lockMotto?: string;
+  allowedApps?: AllowedAppItem[];
   leaveGraceSec: number;
   distractionCount: number;
   distractionTotalMs: number;

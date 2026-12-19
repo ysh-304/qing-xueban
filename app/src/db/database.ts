@@ -217,7 +217,9 @@ export async function loadAllData(): Promise<{
     countdowns,
     templates,
     dailySummaries,
-    settings: settingsRaw ?? createDefaultSettings(),
+    settings: settingsRaw
+      ? { ...createDefaultSettings(), ...settingsRaw, id: 'singleton' }
+      : createDefaultSettings(),
   };
 }
 

@@ -161,6 +161,16 @@ export function createDefaultCountdowns(now: number = Date.now()): ExamCountdown
   ];
 }
 
+export const DEFAULT_LOCK_MOTTO = '此刻稳住心神，离目标就更近一步';
+
+export const LOCK_MOTTO_PRESETS: string[] = [
+  '此刻稳住心神，离目标就更近一步',
+  '别刷手机了，你的未来正在等你',
+  '再坚持这一轮，今天就能安心休息',
+  '顶峰相见，先拿下眼前这道题',
+  '少一次分心，多一分上岸底气',
+];
+
 export function createDefaultSettings(): AppSettings {
   return {
     id: 'singleton',
@@ -175,11 +185,11 @@ export function createDefaultSettings(): AppSettings {
     forceLockDefault: false,
     focusLockPinMode: 'custom',
     focusLockPin: '',
+    focusLockMotto: DEFAULT_LOCK_MOTTO,
+    focusAllowedApps: [],
     leaveGraceSec: 20,
     soundEnabled: true,
     vibrateEnabled: true,
-    defaultWhiteNoise: 'none',
-    whiteNoiseVolume: 0.45,
     protectCardMonthKey: getLocalMonthKey(),
     protectCardsRemaining: 2,
     reliabilityScore: 100,

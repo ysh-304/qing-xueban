@@ -6,10 +6,10 @@ import type {
   FocusFinishDraft,
   FocusMode,
   FocusSession,
-  WhiteNoiseType,
 } from '../types/models';
 import { generateId } from '../db/imageStore';
-import { triggerHaptic, whiteNoiseEngine } from '../audio/whiteNoise';
+import { DEFAULT_LOCK_MOTTO } from '../db/defaults';
+import { playFocusChime, triggerHaptic } from '../utils/feedback';
 import { computeFocusTiming, getLocalDateKey } from '../utils/dateAndStats';
 import {
   consumeNativeGuardStats,
@@ -43,15 +43,12 @@ interface Micro5SuccessState {
   distractionCount: number;
   distractionTotalSec: number;
   strictMode: boolean;
+  forceLock?: boolean;
 }
 
 interface FocusContextValue {
   active: ActiveFocusState | null;
   nowMs: number;
-  whiteNoise: WhiteNoiseType;
-  whiteNoiseVolume: number;
-  setWhiteNoise: (type: WhiteNoiseType) => void;
-  setWhiteNoiseVolume: (vol: number) => void;
   pendingFinishDraft: FocusFinishDraft | null;
   pendingMicro5: Micro5SuccessState | null;
   abandonModalOpen: boolean;
@@ -96,13 +93,11 @@ function persistActive(state: ActiveFocusState | null): void {
 }
 
 export function FocusProvider({ children }: { children: React.ReactNode }) {
-  const { settings, setActiveTab, saveSession, toggleTaskComplete, tasks, toast, updateSettings } =
+  const { settings, setActiveTab, saveSession, toggleTaskComplete, tasks, toast } =
     useAppData();
 
   const [active, setActive] = useState<ActiveFocusState | null>(() => loadPersistedActive());
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [whiteNoise, setWhiteNoiseState] = useState<WhiteNoiseType>(settings.defaultWhiteNoise);
-  const [whiteNoiseVolume, setWhiteNoiseVolumeState] = useState<number>(settings.whiteNoiseVolume);
   const [pendingFinishDraft, setPendingFinishDraft] = useState<FocusFinishDraft | null>(null);
   const [pendingMicro5, setPendingMicro5] = useState<Micro5SuccessState | null>(null);
   const [abandonModalOpen, setAbandonModalOpen] = useState(false);
@@ -117,43 +112,6 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     persistActive(active);
   }, [active]);
 
-  useEffect(() => {
-    setWhiteNoiseState(settings.defaultWhiteNoise);
-    setWhiteNoiseVolumeState(settings.whiteNoiseVolume);
-  }, [settings.defaultWhiteNoise, settings.whiteNoiseVolume]);
-
-  // 驱动白噪音跟随专注运行/暂停自动启停
-  useEffect(() => {
-    if (active && active.isRunning && active.phase === 'focus' && whiteNoise !== 'none') {
-      whiteNoiseEngine.start(whiteNoise, whiteNoiseVolume);
-    } else {
-      whiteNoiseEngine.stop();
-    }
-  }, [active?.sessionId, active?.isRunning, active?.phase, whiteNoise, whiteNoiseVolume]);
-
-  const setWhiteNoise = useCallback(
-    (type: WhiteNoiseType) => {
-      setWhiteNoiseState(type);
-      if (activeRef.current?.isRunning && activeRef.current.phase === 'focus') {
-        whiteNoiseEngine.start(type, whiteNoiseVolume);
-      } else if (type === 'none') {
-        whiteNoiseEngine.stop();
-      }
-      void updateSettings({ defaultWhiteNoise: type });
-    },
-    [whiteNoiseVolume, updateSettings],
-  );
-
-  const setWhiteNoiseVolume = useCallback(
-    (vol: number) => {
-      const clamped = Math.min(1, Math.max(0, vol));
-      setWhiteNoiseVolumeState(clamped);
-      whiteNoiseEngine.setVolume(clamped);
-      void updateSettings({ whiteNoiseVolume: clamped });
-    },
-    [updateSettings],
-  );
-
   const handleSessionCompleted = useCallback(
     (current: ActiveFocusState, finishedAt: number) => {
       if (completedGuardRef.current === current.sessionId) return;
@@ -163,8 +121,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         webLeaveTimerRef.current = null;
       }
       void stopNativeFocusGuard();
-      whiteNoiseEngine.stop();
-      whiteNoiseEngine.playChime(settings.soundEnabled);
+      playFocusChime(settings.soundEnabled);
       triggerHaptic(settings.vibrateEnabled, [120, 80, 120]);
 
       if (current.phase === 'break') {
@@ -191,6 +148,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
           distractionCount: current.distractionCount,
           distractionTotalSec: Math.round(current.distractionTotalMs / 1000),
           strictMode: current.strictMode,
+          forceLock: current.forceLock,
         });
         return;
       }
@@ -251,7 +209,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
           webLeaveTimerRef.current = window.setTimeout(() => {
             const latest = activeRef.current;
             if (!latest || !latest.isRunning || latest.phase !== 'focus' || !document.hidden) return;
-            whiteNoiseEngine.playChime(settings.soundEnabled);
+            playFocusChime(settings.soundEnabled);
             triggerHaptic(settings.vibrateEnabled, [180, 90, 180]);
             if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
               try {
@@ -362,9 +320,10 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     (opts: StartFocusOptions) => {
       const now = Date.now();
       completedGuardRef.current = null;
-      const canForceLock = Boolean(opts.forceLock && opts.targetDurationSec > 0);
-      if (opts.forceLock && opts.targetDurationSec <= 0) {
-        toast('为防止无限锁机，强制锁手机仅支持有定时长的模式', 'warning');
+      const requestedForceLock = opts.forceLock ?? Boolean(settings.forceLockDefault);
+      const canForceLock = Boolean(requestedForceLock && opts.targetDurationSec > 0);
+      if (requestedForceLock && opts.targetDurationSec <= 0) {
+        toast('正计时模式暂不锁机，已保留强制锁机记忆供下次定时专注使用', 'warning');
       }
       const pinMode: 'custom' | 'random' = settings.focusLockPinMode ?? 'custom';
       const activeLockPin = canForceLock
@@ -373,6 +332,8 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
           : settings.focusLockPin || generateRandomPin(6)
         : '';
       const strictEnabled = Boolean(canForceLock || (opts.strictMode ?? settings.strictModeDefault));
+      const effectiveLockMotto = (settings.focusLockMotto ?? '').trim() || DEFAULT_LOCK_MOTTO;
+      const effectiveAllowedApps = canForceLock ? (settings.focusAllowedApps ?? []) : [];
       const sessionId = generateId('ses');
       const taskTitle = opts.taskTitle.trim() || '自由专注';
 
@@ -393,6 +354,8 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         forceLock: canForceLock,
         activeLockPin: canForceLock ? activeLockPin : undefined,
         activeLockPinMode: canForceLock ? pinMode : undefined,
+        lockMotto: effectiveLockMotto,
+        allowedApps: effectiveAllowedApps,
         leaveGraceSec: settings.leaveGraceSec,
         distractionCount: 0,
         distractionTotalMs: 0,
@@ -414,17 +377,20 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
           leaveGraceSec: settings.leaveGraceSec,
           lockPin: activeLockPin,
           pinMode: pinMode === 'custom' && !settings.focusLockPin ? 'random' : pinMode,
+          lockMotto: effectiveLockMotto,
+          allowedPackages: effectiveAllowedApps.map((a) => a.packageName),
+          allowedAppNames: effectiveAllowedApps.map((a) => a.appName),
           soundEnabled: settings.soundEnabled,
           vibrateEnabled: settings.vibrateEnabled,
         });
-      }
-      if (whiteNoise !== 'none') {
-        whiteNoiseEngine.start(whiteNoise, whiteNoiseVolume);
       }
       triggerHaptic(settings.vibrateEnabled, 35);
     },
     [
       settings.strictModeDefault,
+      settings.forceLockDefault,
+      settings.focusLockMotto,
+      settings.focusAllowedApps,
       settings.leaveGraceSec,
       settings.focusLockPinMode,
       settings.focusLockPin,
@@ -432,8 +398,6 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       settings.vibrateEnabled,
       setActiveTab,
       toast,
-      whiteNoise,
-      whiteNoiseVolume,
     ],
   );
 
@@ -506,7 +470,6 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     if (!cur) return;
     const now = Date.now();
     if (cur.phase === 'break') {
-      whiteNoiseEngine.stop();
       setActive(null);
       return;
     }
@@ -523,7 +486,6 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       const cur = activeRef.current;
       setAbandonModalOpen(false);
       void stopNativeFocusGuard();
-      whiteNoiseEngine.stop();
       if (!cur) return;
       const now = Date.now();
       const timing = computeFocusTiming(cur, now);
@@ -693,10 +655,11 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         taskTitle: m.taskTitle,
         subjectId: m.subjectId,
         strictMode: m.strictMode,
+        forceLock: m.forceLock ?? Boolean(settings.forceLockDefault),
       });
       toast('已先为你记下 5 分钟，乘胜追击！', 'success');
     },
-    [pendingMicro5, saveSession, settings.pomodoroFocusMin, startFocus, toast],
+    [pendingMicro5, saveSession, settings.pomodoroFocusMin, settings.forceLockDefault, startFocus, toast],
   );
 
   return (
@@ -704,10 +667,6 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       value={{
         active,
         nowMs,
-        whiteNoise,
-        whiteNoiseVolume,
-        setWhiteNoise,
-        setWhiteNoiseVolume,
         pendingFinishDraft,
         pendingMicro5,
         abandonModalOpen,

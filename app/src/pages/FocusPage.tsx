@@ -3,45 +3,40 @@ import { Capacitor } from '@capacitor/core';
 import {
   BellRing,
   CheckCircle2,
-  CloudRain,
   Coffee,
-  Headphones,
-  Library,
+  ExternalLink,
+  Grid2x2Check,
   LockKeyhole,
   Pause,
   Play,
+  Quote,
   ShieldAlert,
   ShieldCheck,
   Square,
-  TimerReset,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { useAppData } from '../context/AppDataContext';
 import { useFocus } from '../context/FocusContext';
 import { SubjectIcon } from '../components/SubjectIcon';
 import { SubjectPicker } from '../components/SubjectPicker';
 import { PinLockModal } from '../components/PinLockModal';
+import { LockMottoModal } from '../components/LockMottoModal';
+import { AllowedAppsModal } from '../components/AllowedAppsModal';
+import { DEFAULT_LOCK_MOTTO } from '../db/defaults';
 import {
   checkFocusGuardPermissions,
+  launchNativeApp,
   openFocusOverlaySettings,
+  openFocusUsageAccessSettings,
   requestFocusNotificationPermission,
 } from '../utils/focusGuard';
 import { computeFocusTiming, formatTimerSeconds, getLocalDateKey, getModeLabel } from '../utils/dateAndStats';
-import type { FocusMode, WhiteNoiseType } from '../types/models';
+import type { FocusMode } from '../types/models';
 
 const MODE_TABS: Array<{ key: FocusMode; label: string }> = [
   { key: 'pomodoro', label: '番茄钟' },
   { key: 'stopwatch', label: '心流' },
   { key: 'countdown', label: '倒计时' },
   { key: 'micro5', label: '5分起步' },
-];
-
-const NOISE_OPTIONS: Array<{ key: WhiteNoiseType; label: string; icon: typeof VolumeX }> = [
-  { key: 'none', label: '静音', icon: VolumeX },
-  { key: 'rain', label: '细雨声', icon: CloudRain },
-  { key: 'library', label: '图书馆', icon: Library },
-  { key: 'tick', label: '滴答声', icon: TimerReset },
 ];
 
 const COUNTDOWN_PRESETS = [15, 30, 45, 60, 90, 120];
@@ -51,10 +46,6 @@ export function FocusPage() {
   const {
     active,
     nowMs,
-    whiteNoise,
-    whiteNoiseVolume,
-    setWhiteNoise,
-    setWhiteNoiseVolume,
     startFocus,
     togglePause,
     finishNow,
@@ -67,17 +58,25 @@ export function FocusPage() {
   const [selectedTaskId, setSelectedTaskId] = useState<string>('');
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('other');
   const [customTitle, setCustomTitle] = useState<string>('');
-  const [strictMode, setStrictMode] = useState<boolean>(settings.strictModeDefault);
-  const [forceLock, setForceLock] = useState<boolean>(Boolean(settings.forceLockDefault));
   const [notifGranted, setNotifGranted] = useState<boolean>(true);
   const [overlayGranted, setOverlayGranted] = useState<boolean>(false);
+  const [usageStatsGranted, setUsageStatsGranted] = useState<boolean>(false);
   const [pinSetupOpen, setPinSetupOpen] = useState<boolean>(false);
+  const [mottoModalOpen, setMottoModalOpen] = useState<boolean>(false);
+  const [allowedAppsModalOpen, setAllowedAppsModalOpen] = useState<boolean>(false);
   const [pendingAction, setPendingAction] = useState<'pause' | 'finish' | 'abandon' | null>(null);
+
+  // 直接派生自持久化 settings，杜绝切换页面或退出 App 后状态丢失
+  const forceLock = Boolean(settings.forceLockDefault);
+  const strictMode = Boolean(settings.strictModeDefault || forceLock);
+  const lockMotto = (settings.focusLockMotto ?? '').trim() || DEFAULT_LOCK_MOTTO;
+  const allowedApps = settings.focusAllowedApps ?? [];
 
   useEffect(() => {
     void checkFocusGuardPermissions().then((p) => {
       setNotifGranted(p.notificationGranted);
       setOverlayGranted(p.overlayGranted);
+      setUsageStatsGranted(p.usageStatsGranted);
     });
   }, []);
 
@@ -111,11 +110,8 @@ export function FocusPage() {
 
   const handleStart = () => {
     const linked = todayTasks.find((t) => t.id === selectedTaskId);
-    if (forceLock && selectedMode === 'stopwatch') {
-      toast('为防止无限锁机，请切换到番茄钟 / 倒计时 / 5分起步后再开强制锁手机', 'warning');
-      return;
-    }
-    if (forceLock && (settings.focusLockPinMode ?? 'custom') === 'custom' && !settings.focusLockPin) {
+    const canApplyForceLock = forceLock && selectedMode !== 'stopwatch';
+    if (canApplyForceLock && (settings.focusLockPinMode ?? 'custom') === 'custom' && !settings.focusLockPin) {
       toast('请先设置 4~6 位纯数字解锁密码', 'warning');
       setPinSetupOpen(true);
       return;
@@ -126,24 +122,22 @@ export function FocusPage() {
       taskId: linked?.id,
       taskTitle: linked?.title || customTitle.trim() || (selectedMode === 'micro5' ? '5 分钟微起步' : '自由专注'),
       subjectId: linked?.subjectId || selectedSubjectId || 'other',
-      strictMode: strictMode || forceLock,
-      forceLock: forceLock && selectedMode !== 'stopwatch',
+      strictMode: strictMode || canApplyForceLock,
+      forceLock: canApplyForceLock,
     });
   };
 
   const handleToggleForceLock = async () => {
     if (forceLock) {
-      setForceLock(false);
-      return;
-    }
-    if (selectedMode === 'stopwatch') {
-      toast('正计时无结束时间，请切换到番茄钟/倒计时再开启强制锁机', 'warning');
+      await updateSettings({ forceLockDefault: false });
+      toast('已关闭强制锁手机（已记住你的选择）', 'info');
       return;
     }
     if (Capacitor.isNativePlatform()) {
       const perms = await checkFocusGuardPermissions();
       setNotifGranted(perms.notificationGranted);
       setOverlayGranted(perms.overlayGranted);
+      setUsageStatsGranted(perms.usageStatsGranted);
       if (!perms.overlayGranted) {
         const granted = await openFocusOverlaySettings();
         setOverlayGranted(granted);
@@ -161,9 +155,30 @@ export function FocusPage() {
       setPinSetupOpen(true);
       return;
     }
-    setStrictMode(true);
-    setForceLock(true);
-    toast('已开启强制锁手机（仅支持纯数字密码解锁，禁用指纹/面容）', 'success');
+    await updateSettings({ strictModeDefault: true, forceLockDefault: true });
+    toast('已开启强制锁手机（已记住状态，仅支持纯数字密码解锁）', 'success');
+  };
+
+  const handleRequestUsageAccess = async (): Promise<boolean> => {
+    const ok = await openFocusUsageAccessSettings();
+    setUsageStatsGranted(ok);
+    toast(ok ? '已开启应用使用情况权限，锁机可安全放行白名单应用' : '未开启应用使用情况权限', ok ? 'success' : 'warning');
+    return ok;
+  };
+
+  const handleLaunchAllowedApp = async (packageName: string, appName: string) => {
+    if (!Capacitor.isNativePlatform()) {
+      toast(`网页预览模式无法直接拉起「${appName}」，请在安卓手机版使用`, 'info');
+      return;
+    }
+    if (!usageStatsGranted) {
+      const ok = await handleRequestUsageAccess();
+      if (!ok) return;
+    }
+    const launched = await launchNativeApp(packageName);
+    if (!launched) {
+      toast(`未找到「${appName}」的启动入口`, 'warning');
+    }
   };
 
   const guardAction = (action: 'pause' | 'finish' | 'abandon') => {
@@ -455,11 +470,14 @@ export function FocusPage() {
                 type="button"
                 onClick={async () => {
                   const next = !strictMode;
-                  setStrictMode(next);
-                  if (!next) setForceLock(false);
-                  if (next && !notifGranted) {
-                    const g = await requestFocusNotificationPermission();
-                    setNotifGranted(g);
+                  if (next) {
+                    await updateSettings({ strictModeDefault: true });
+                    if (!notifGranted) {
+                      const g = await requestFocusNotificationPermission();
+                      setNotifGranted(g);
+                    }
+                  } else {
+                    await updateSettings({ strictModeDefault: false, forceLockDefault: false });
                   }
                 }}
                 className={`relative h-6 w-11 shrink-0 rounded-full transition ${
@@ -520,6 +538,7 @@ export function FocusPage() {
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
                     禁指纹/面容，切出即全屏锁定；倒计时结束自动解锁
                     {Capacitor.isNativePlatform() && !overlayGranted ? ' · 需悬浮窗权限' : ''}
+                    {forceLock && selectedMode === 'stopwatch' ? ' · 正计时暂不生效，切回番茄钟/倒计时自动生效' : ''}
                   </div>
                 </div>
               </div>
@@ -538,71 +557,139 @@ export function FocusPage() {
                 />
               </button>
             </div>
+
+            {/* 自定义锁屏激励语与允许应用白名单入口 */}
+            <div className="space-y-2 border-t border-slate-200/70 pt-2.5 dark:border-slate-700">
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 dark:bg-slate-900">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                    <Quote className="h-3.5 w-3.5 text-blue-600 dark:text-sky-400" />
+                    <span>锁屏激励语</span>
+                  </div>
+                  <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                    {lockMotto}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMottoModalOpen(true)}
+                  className="shrink-0 rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-sky-300"
+                >
+                  编辑
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 dark:bg-slate-900">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                    <Grid2x2Check className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+                    <span>锁机允许应用（{allowedApps.length}）</span>
+                  </div>
+                  <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                    {allowedApps.length > 0
+                      ? allowedApps.slice(0, 3).map((a) => a.appName).join('、') +
+                        (allowedApps.length > 3 ? ` 等 ${allowedApps.length} 个` : '')
+                      : '未设置，锁机时禁用全部其他应用'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAllowedAppsModalOpen(true)}
+                  className="shrink-0 rounded-lg bg-violet-50 px-2.5 py-1 text-[11px] font-semibold text-violet-700 hover:bg-violet-100 dark:bg-violet-950/60 dark:text-violet-300"
+                >
+                  选择应用
+                </button>
+              </div>
+
+              {allowedApps.length > 0 && Capacitor.isNativePlatform() && !usageStatsGranted && (
+                <button
+                  type="button"
+                  onClick={() => void handleRequestUsageAccess()}
+                  className="w-full rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-800 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300"
+                >
+                  需开启「应用使用情况权限」才能放行白名单应用，点此授权
+                </button>
+              )}
+            </div>
           </div>
         </section>
       )}
 
-      {/* 纯本地离线轻量白噪音面板 */}
-      <section className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <div className="mb-3 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-100">
-            <Headphones className="h-4 w-4 text-cyan-600" />
-            <span>离线白噪音</span>
-          </div>
-          <span className="text-[11px] text-slate-400">本地实时合成 · 零流量</span>
-        </div>
+      {/* 专注进行中的激励语与白名单应用直达栏 */}
+      {active && active.phase === 'focus' && (
+        <div className="space-y-3">
+          <section className="rounded-3xl bg-gradient-to-br from-slate-900 via-blue-950 to-indigo-950 p-4 text-center text-white shadow-sm">
+            <div className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-medium text-sky-200">
+              <Quote className="h-3 w-3" />
+              <span>专注激励</span>
+            </div>
+            <p className="mt-2 text-sm font-bold leading-relaxed tracking-wide">
+              {(active.lockMotto ?? '').trim() || lockMotto}
+            </p>
+          </section>
 
-        <div className="grid grid-cols-4 gap-2">
-          {NOISE_OPTIONS.map((opt) => {
-            const Icon = opt.icon;
-            const activeOpt = whiteNoise === opt.key;
-            return (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={() => setWhiteNoise(opt.key)}
-                className={`flex flex-col items-center gap-1 rounded-2xl border py-2.5 text-xs font-medium transition ${
-                  activeOpt
-                    ? 'border-cyan-500 bg-cyan-50 text-cyan-800 dark:border-cyan-500 dark:bg-cyan-950/50 dark:text-cyan-200'
-                    : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300'
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                <span>{opt.label}</span>
-              </button>
-            );
-          })}
+          {active.forceLock && (active.allowedApps?.length ?? 0) > 0 && (
+            <section className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+              <div className="mb-2.5 flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+                  <Grid2x2Check className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+                  <span>锁机允许使用的应用</span>
+                </div>
+                <span className="text-[11px] text-slate-400">点击直达不计分心</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {(active.allowedApps ?? []).map((app) => (
+                  <button
+                    key={app.packageName}
+                    type="button"
+                    onClick={() => void handleLaunchAllowedApp(app.packageName, app.appName)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-800 transition hover:bg-violet-100 active:scale-95 dark:border-violet-800 dark:bg-violet-950/50 dark:text-violet-200"
+                  >
+                    <span>{app.appName}</span>
+                    <ExternalLink className="h-3.5 w-3.5 opacity-70" />
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
+      )}
 
-        {whiteNoise !== 'none' && (
-          <div className="mt-3 flex items-center gap-3 px-1">
-            <Volume2 className="h-4 w-4 shrink-0 text-slate-400" />
-            <input
-              type="range"
-              min={0.05}
-              max={1}
-              step={0.05}
-              value={whiteNoiseVolume}
-              onChange={(e) => setWhiteNoiseVolume(Number(e.target.value))}
-              className="w-full"
-            />
-            <span className="w-9 text-right tabular-nums text-xs text-slate-500">
-              {Math.round(whiteNoiseVolume * 100)}%
-            </span>
-          </div>
-        )}
-      </section>
+      <LockMottoModal
+        open={mottoModalOpen}
+        value={lockMotto}
+        onClose={() => setMottoModalOpen(false)}
+        onSave={async (motto) => {
+          await updateSettings({ focusLockMotto: motto });
+          toast('锁屏激励语已保存', 'success');
+        }}
+      />
+
+      <AllowedAppsModal
+        open={allowedAppsModalOpen}
+        selected={allowedApps}
+        usageStatsGranted={usageStatsGranted}
+        onRequestUsageAccess={handleRequestUsageAccess}
+        onClose={() => setAllowedAppsModalOpen(false)}
+        onSave={async (apps) => {
+          await updateSettings({ focusAllowedApps: apps });
+          toast(`已保存 ${apps.length} 个锁机允许应用`, 'success');
+        }}
+      />
 
       <PinLockModal
         open={pinSetupOpen}
         mode="setup"
         onClose={() => setPinSetupOpen(false)}
         onSuccess={async (pin) => {
-          await updateSettings({ focusLockPin: pin, focusLockPinMode: 'custom' });
+          await updateSettings({
+            focusLockPin: pin,
+            focusLockPinMode: 'custom',
+            strictModeDefault: true,
+            forceLockDefault: true,
+          });
           setPinSetupOpen(false);
-          setStrictMode(true);
-          setForceLock(true);
-          toast('锁屏密码已设置并开启强制锁手机', 'success');
+          toast('锁屏密码已设置并开启强制锁手机（已记住状态）', 'success');
         }}
       />
 
@@ -611,6 +698,7 @@ export function FocusPage() {
         mode="verify"
         expectedPin={active?.activeLockPin ?? ''}
         pinMode={active?.activeLockPinMode ?? 'custom'}
+        lockMotto={active?.lockMotto ?? lockMotto}
         actionLabel={
           pendingAction === 'pause'
             ? '暂停专注'

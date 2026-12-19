@@ -2,13 +2,15 @@ import { useEffect, useState } from 'react';
 import { Delete, LockKeyhole } from 'lucide-react';
 import { ModalShell } from './ModalShell';
 import { validateCustomPin, verifyLockPin } from '../utils/focusGuard';
-import { triggerHaptic } from '../audio/whiteNoise';
+import { triggerHaptic } from '../utils/feedback';
+import { DEFAULT_LOCK_MOTTO } from '../db/defaults';
 
 interface PinLockModalProps {
   open: boolean;
   mode: 'setup' | 'verify';
   expectedPin?: string;
   pinMode?: 'custom' | 'random';
+  lockMotto?: string;
   actionLabel?: string;
   onClose: () => void;
   onSuccess: (pin: string) => void;
@@ -19,6 +21,7 @@ export function PinLockModal({
   mode,
   expectedPin = '',
   pinMode = 'custom',
+  lockMotto,
   actionLabel = '继续操作',
   onClose,
   onSuccess,
@@ -88,6 +91,16 @@ export function PinLockModal({
   return (
     <ModalShell open={open} onClose={onClose} title={title} maxWidthClass="max-w-sm">
       <div className="space-y-4">
+        {mode === 'verify' && (
+          <div className="rounded-2xl bg-gradient-to-br from-slate-900 via-blue-950 to-indigo-950 px-4 py-3 text-center text-white shadow-sm">
+            <div className="text-[10px] font-medium tracking-wider text-sky-200/80">
+              写给此刻的自己
+            </div>
+            <div className="mt-1 text-sm font-bold leading-relaxed">
+              {(lockMotto ?? '').trim() || DEFAULT_LOCK_MOTTO}
+            </div>
+          </div>
+        )}
         <div className="flex items-start gap-2.5 rounded-2xl border border-blue-100 bg-blue-50/80 p-3 text-xs leading-relaxed text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-sky-200">
           <LockKeyhole className="mt-0.5 h-4 w-4 shrink-0 text-blue-700 dark:text-sky-400" />
           <div>
