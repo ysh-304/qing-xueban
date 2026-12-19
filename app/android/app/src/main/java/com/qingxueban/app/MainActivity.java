@@ -11,6 +11,12 @@ import com.qingxueban.app.widget.WidgetBridgePlugin;
 import com.qingxueban.app.widget.WidgetStorage;
 
 public class MainActivity extends BridgeActivity {
+    private static volatile boolean sAppInForeground = false;
+
+    public static boolean isAppInForeground() {
+        return sAppInForeground;
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(WidgetBridgePlugin.class);
@@ -23,21 +29,15 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
-        if (FocusGuardService.isGuardActive()) {
-            Intent intent = new Intent(this, FocusGuardService.class);
-            intent.setAction(FocusGuardService.ACTION_APP_FOREGROUND);
-            startService(intent);
-        }
+        sAppInForeground = true;
+        FocusGuardService.notifyAppVisibility(true);
     }
 
     @Override
     public void onPause() {
         super.onPause();
-        if (FocusGuardService.isGuardActive()) {
-            Intent intent = new Intent(this, FocusGuardService.class);
-            intent.setAction(FocusGuardService.ACTION_APP_BACKGROUND);
-            startService(intent);
-        }
+        sAppInForeground = false;
+        FocusGuardService.notifyAppVisibility(false);
     }
 
     @Override

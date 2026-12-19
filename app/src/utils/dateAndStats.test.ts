@@ -18,6 +18,7 @@ import {
   type InstalledAppInfo,
 } from './focusGuard';
 import { createDefaultSettings, DEFAULT_LOCK_MOTTO } from '../db/defaults';
+import { buildFocusSessionRecord } from './focusSessionBuilder';
 
 describe('computeFocusTiming 时间戳防漂移计算', () => {
   it('模拟锁屏跨后台 2 分钟，精确还原经过秒数与剩余秒数', () => {
@@ -285,5 +286,35 @@ describe('锁屏激励语、允许应用筛选与默认设置兼容', () => {
     expect('whiteNoiseVolume' in defaults).toBe(false);
     expect(defaults.focusLockMotto).toBe(DEFAULT_LOCK_MOTTO);
     expect(defaults.focusAllowedApps).toEqual([]);
+  });
+
+  it('buildFocusSessionRecord 正确构造完成与放弃记录字段', () => {
+    const start = new Date(2026, 11, 19, 10, 0).getTime();
+    const rec = buildFocusSessionRecord(
+      {
+        mode: 'pomodoro',
+        taskId: 't1',
+        taskTitle: '高数习题',
+        subjectId: 'math',
+        targetDurationSec: 1500,
+        effectiveDurationSec: 1500,
+        startedAt: start,
+        endedAt: start + 1500_000,
+        pausedTotalSec: 0,
+        strictMode: true,
+        distractionCount: 1,
+        distractionTotalSec: 12,
+        status: 'completed',
+        reflection: '  思路顺畅  ',
+      },
+      start + 1500_000,
+    );
+    expect(rec.id.startsWith('ses_')).toBe(true);
+    expect(rec.uuid?.startsWith('uuid_')).toBe(true);
+    expect(rec.dateKey).toBe('2026-12-19');
+    expect(rec.taskTitleSnapshot).toBe('高数习题');
+    expect(rec.reflection).toBe('思路顺畅');
+    expect(rec.syncStatus).toBe('local');
+    expect(rec.peerReviewStatus).toBe('none');
   });
 });

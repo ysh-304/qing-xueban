@@ -27,9 +27,11 @@ interface FocusGuardNative {
   openUsageAccessSettings(): Promise<{ granted: boolean }>;
   listInstalledApps(): Promise<{ apps: InstalledAppInfo[] }>;
   launchApp(options: { packageName: string }): Promise<{ ok: boolean }>;
+  isGuardRunning(): Promise<{ running: boolean; sessionId: string }>;
   startGuard(options: {
     sessionId: string;
     taskTitle: string;
+    startedAtMs: number;
     endAtMs: number;
     strictMode: boolean;
     forceLock: boolean;
@@ -170,9 +172,21 @@ export async function launchNativeApp(packageName: string): Promise<boolean> {
   }
 }
 
+export async function isNativeFocusGuardRunning(sessionId?: string): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  try {
+    const res = await FocusGuard.isGuardRunning();
+    if (!res?.running) return false;
+    return sessionId ? res.sessionId === sessionId : true;
+  } catch {
+    return false;
+  }
+}
+
 export async function startNativeFocusGuard(options: {
   sessionId: string;
   taskTitle: string;
+  startedAtMs: number;
   endAtMs: number;
   strictMode: boolean;
   forceLock: boolean;

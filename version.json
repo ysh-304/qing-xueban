@@ -1,7 +1,0 @@
-{
-    "version":  "1.5.0",
-    "publishedAt":  "2026-12-19",
-    "notes":  "v1.5.0：支持自定义锁屏激励语；严格专注与强制锁机状态自动记忆；移除离线白噪音；新增强制锁机允许应用白名单（自动读取手机已安装应用）",
-    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v1.5.0/QingXueBan-v1.5.0.apk",
-    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v1.5.0"
-}

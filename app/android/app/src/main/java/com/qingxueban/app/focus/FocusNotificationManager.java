@@ -1,0 +1,202 @@
+package com.qingxueban.app.focus;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.media.AudioAttributes;
+import android.media.RingtoneManager;
+import android.net.Uri;
+import android.os.Build;
+import android.util.Log;
+
+import androidx.core.app.NotificationCompat;
+
+import com.qingxueban.app.MainActivity;
+
+/** 使用系统级 Chronometer 驱动通知栏实时倒计时，避免每秒 notify 触发系统限流 */
+public class FocusNotificationManager {
+    private static final String TAG = "FocusNotifMgr";
+    public static final String CHANNEL_ONGOING = "qxb_focus_ongoing";
+    public static final String CHANNEL_ALERT = "qxb_focus_alert";
+    public static final int NOTIF_ID_ONGOING = 4101;
+    public static final int NOTIF_ID_ALERT = 4102;
+
+    private final Context ctx;
+    private String lastOngoingSignature = "";
+
+    public FocusNotificationManager(Context ctx) {
+        this.ctx = ctx;
+        createChannels();
+    }
+
+    public void createChannels() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            NotificationChannel ongoing = new NotificationChannel(
+                CHANNEL_ONGOING,
+                "专注计时常驻提醒",
+                NotificationManager.IMPORTANCE_LOW
+            );
+            ongoing.setDescription("专注期间在通知栏使用系统时钟实时显示剩余时间");
+            nm.createNotificationChannel(ongoing);
+
+            NotificationChannel alert = new NotificationChannel(
+                CHANNEL_ALERT,
+                "严格专注分心预警",
+                NotificationManager.IMPORTANCE_HIGH
+            );
+            alert.setDescription("切出专注超过宽限时间时发出悬浮横幅、震动与提示音");
+            alert.enableVibration(true);
+            Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                .build();
+            alert.setSound(soundUri, attrs);
+            nm.createNotificationChannel(alert);
+        } catch (Throwable t) {
+            Log.e(TAG, "创建通知渠道异常", t);
+        }
+    }
+
+    public Notification buildOngoingNotification(FocusGuardConfig cfg, String statusText) {
+        Intent openIntent = new Intent(ctx, MainActivity.class);
+        openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent pi = PendingIntent.getActivity(ctx, 4108, openIntent, immutableFlags());
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_ONGOING)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle(cfg.forceLock ? "轻学伴 · 强制锁机守护中" : "轻学伴 · 专注守护中")
+            .setContentText(statusText)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setContentIntent(pi);
+
+        if (!cfg.isPaused && cfg.endAtMs > 0L) {
+            builder.setShowWhen(true)
+                .setWhen(cfg.endAtMs)
+                .setUsesChronometer(true);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                builder.setChronometerCountDown(true);
+            }
+        } else if (!cfg.isPaused && cfg.startedAtMs > 0L) {
+            builder.setShowWhen(true)
+                .setWhen(cfg.startedAtMs)
+                .setUsesChronometer(true);
+        } else {
+            builder.setShowWhen(false).setUsesChronometer(false);
+        }
+        return builder.build();
+    }
+
+    /** 仅当关键状态变化时刷新常驻通知，彻底告别每秒 notify 限流 */
+    public void updateOngoingIfChanged(FocusGuardConfig cfg, String statusText) {
+        String sig = cfg.sessionId + "|" + cfg.forceLock + "|" + cfg.isPaused + "|" + cfg.endAtMs + "|" + statusText;
+        if (sig.equals(lastOngoingSignature)) return;
+        lastOngoingSignature = sig;
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.notify(NOTIF_ID_ONGOING, buildOngoingNotification(cfg, statusText));
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "刷新常驻通知失败", t);
+        }
+    }
+
+    public void resetOngoingCache() {
+        lastOngoingSignature = "";
+    }
+
+    public void sendDistractionAlert(FocusGuardConfig cfg, long leftSeconds, boolean firstAlert) {
+        try {
+            if (cfg.vibrateEnabled) {
+                FocusGuardSystemHelper.vibratePattern(ctx, new long[]{0, 180, 90, 180, 90, 260});
+            }
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            Intent openIntent = new Intent(ctx, MainActivity.class);
+            openIntent.setFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            );
+            PendingIntent pi = PendingIntent.getActivity(ctx, 4109, openIntent, immutableFlags());
+
+            String title = cfg.forceLock
+                ? "专注强制锁机已触发"
+                : (firstAlert ? "分心预警：请立即回到轻学伴！" : "仍在离开专注中，快回来吧");
+            String body = "你已亮屏离开「" + cfg.taskTitle + "」" + leftSeconds + " 秒，点击立刻回到计时器。";
+
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_ALERT)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(false)
+                .setContentIntent(pi);
+
+            if (cfg.soundEnabled) {
+                Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                builder.setSound(soundUri);
+            }
+            if (cfg.vibrateEnabled) {
+                builder.setVibrate(new long[]{0, 200, 100, 200});
+            }
+            nm.notify(NOTIF_ID_ALERT, builder.build());
+        } catch (Throwable t) {
+            Log.e(TAG, "发送分心预警通知失败", t);
+        }
+    }
+
+    public void sendCompletionNotification(FocusGuardConfig cfg) {
+        try {
+            if (cfg.vibrateEnabled) {
+                FocusGuardSystemHelper.vibratePattern(ctx, new long[]{0, 160, 80, 160});
+            }
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            Intent openIntent = new Intent(ctx, MainActivity.class);
+            openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            PendingIntent pi = PendingIntent.getActivity(ctx, 4110, openIntent, immutableFlags());
+
+            Notification notif = new NotificationCompat.Builder(ctx, CHANNEL_ALERT)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("专注已完成，已自动解锁")
+                .setContentText("「" + cfg.taskTitle + "」到点啦，回来记录心得或休息一下吧。")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build();
+            nm.notify(NOTIF_ID_ALERT, notif);
+        } catch (Throwable t) {
+            Log.e(TAG, "发送完成通知失败", t);
+        }
+    }
+
+    public void cancelAlert() {
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(NOTIF_ID_ALERT);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private int immutableFlags() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            return PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        }
+        return PendingIntent.FLAG_UPDATE_CURRENT;
+    }
+}

@@ -1,0 +1,204 @@
+package com.qingxueban.app.focus;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/** 专注守护会话配置与状态持久化模型 */
+public class FocusGuardConfig {
+    public static final String ACTION_START = "com.qingxueban.app.focus.START";
+    public static final String ACTION_PAUSE = "com.qingxueban.app.focus.PAUSE";
+    public static final String ACTION_RESUME = "com.qingxueban.app.focus.RESUME";
+    public static final String ACTION_STOP = "com.qingxueban.app.focus.STOP";
+    public static final String ACTION_ALARM_CHECK = "com.qingxueban.app.focus.ALARM_CHECK";
+    public static final String ACTION_ALARM_FINISH = "com.qingxueban.app.focus.ALARM_FINISH";
+
+    public static final String EXTRA_SESSION_ID = "sessionId";
+    public static final String EXTRA_TASK_TITLE = "taskTitle";
+    public static final String EXTRA_STARTED_AT_MS = "startedAtMs";
+    public static final String EXTRA_END_AT_MS = "endAtMs";
+    public static final String EXTRA_STRICT_MODE = "strictMode";
+    public static final String EXTRA_FORCE_LOCK = "forceLock";
+    public static final String EXTRA_LEAVE_GRACE_SEC = "leaveGraceSec";
+    public static final String EXTRA_LOCK_PIN = "lockPin";
+    public static final String EXTRA_PIN_MODE = "pinMode";
+    public static final String EXTRA_LOCK_MOTTO = "lockMotto";
+    public static final String EXTRA_ALLOWED_PACKAGES = "allowedPackages";
+    public static final String EXTRA_ALLOWED_APP_NAMES = "allowedAppNames";
+    public static final String EXTRA_SOUND_ENABLED = "soundEnabled";
+    public static final String EXTRA_VIBRATE_ENABLED = "vibrateEnabled";
+
+    public static final String DEFAULT_LOCK_MOTTO = "此刻稳住心神，离目标就更近一步";
+
+    public static final String PREFS_NAME = "qxb_focus_guard_prefs";
+    public static final String KEY_DISTRACTION_COUNT = "distractionCount";
+    public static final String KEY_DISTRACTION_TOTAL_MS = "distractionTotalMs";
+    public static final String KEY_UNLOCKED_EARLY = "unlockedEarlyByPin";
+    public static final String KEY_SESSION_ID = "lastSessionId";
+
+    private static final String KEY_ACTIVE_GUARD = "activeGuard";
+    private static final String KEY_ACTIVE_TASK_TITLE = "activeTaskTitle";
+    private static final String KEY_ACTIVE_STARTED_AT = "activeStartedAtMs";
+    private static final String KEY_ACTIVE_END_AT = "activeEndAtMs";
+    private static final String KEY_ACTIVE_STRICT = "activeStrictMode";
+    private static final String KEY_ACTIVE_FORCE_LOCK = "activeForceLock";
+    private static final String KEY_ACTIVE_GRACE_SEC = "activeLeaveGraceSec";
+    private static final String KEY_ACTIVE_LOCK_PIN = "activeLockPin";
+    private static final String KEY_ACTIVE_PIN_MODE = "activePinMode";
+    private static final String KEY_ACTIVE_LOCK_MOTTO = "activeLockMotto";
+    private static final String KEY_ACTIVE_ALLOWED_PKGS = "activeAllowedPkgs";
+    private static final String KEY_ACTIVE_ALLOWED_NAMES = "activeAllowedNames";
+    private static final String KEY_ACTIVE_SOUND = "activeSoundEnabled";
+    private static final String KEY_ACTIVE_VIBRATE = "activeVibrateEnabled";
+    private static final String KEY_ACTIVE_PAUSED = "activePaused";
+
+    public String sessionId = "";
+    public String taskTitle = "专注学习";
+    public long startedAtMs = 0L;
+    public long endAtMs = 0L;
+    public boolean strictMode = true;
+    public boolean forceLock = false;
+    public int leaveGraceSec = 20;
+    public String lockPin = "";
+    public String pinMode = "custom";
+    public String lockMotto = DEFAULT_LOCK_MOTTO;
+    public final Set<String> allowedPackages = new HashSet<>();
+    public final List<String> allowedPkgList = new ArrayList<>();
+    public final List<String> allowedNameList = new ArrayList<>();
+    public boolean soundEnabled = true;
+    public boolean vibrateEnabled = true;
+    public boolean isPaused = false;
+    public int distractionCount = 0;
+    public long distractionTotalMs = 0L;
+    public boolean unlockedEarlyByPin = false;
+
+    public static FocusGuardConfig fromStartIntent(Intent intent) {
+        FocusGuardConfig c = new FocusGuardConfig();
+        long now = System.currentTimeMillis();
+        c.sessionId = safeStr(intent.getStringExtra(EXTRA_SESSION_ID), "");
+        c.taskTitle = safeStr(intent.getStringExtra(EXTRA_TASK_TITLE), "专注学习");
+        c.startedAtMs = intent.getLongExtra(EXTRA_STARTED_AT_MS, now);
+        if (c.startedAtMs <= 0L) c.startedAtMs = now;
+        c.endAtMs = intent.getLongExtra(EXTRA_END_AT_MS, 0L);
+        c.strictMode = intent.getBooleanExtra(EXTRA_STRICT_MODE, true);
+        c.forceLock = intent.getBooleanExtra(EXTRA_FORCE_LOCK, false);
+        c.leaveGraceSec = Math.max(5, intent.getIntExtra(EXTRA_LEAVE_GRACE_SEC, 20));
+        c.lockPin = safeStr(intent.getStringExtra(EXTRA_LOCK_PIN), "");
+        c.pinMode = safeStr(intent.getStringExtra(EXTRA_PIN_MODE), "custom");
+        c.lockMotto = safeStr(intent.getStringExtra(EXTRA_LOCK_MOTTO), DEFAULT_LOCK_MOTTO);
+        c.soundEnabled = intent.getBooleanExtra(EXTRA_SOUND_ENABLED, true);
+        c.vibrateEnabled = intent.getBooleanExtra(EXTRA_VIBRATE_ENABLED, true);
+        c.isPaused = false;
+        c.distractionCount = 0;
+        c.distractionTotalMs = 0L;
+        c.unlockedEarlyByPin = false;
+
+        String[] pkgs = intent.getStringArrayExtra(EXTRA_ALLOWED_PACKAGES);
+        String[] names = intent.getStringArrayExtra(EXTRA_ALLOWED_APP_NAMES);
+        if (pkgs != null) {
+            for (int i = 0; i < pkgs.length; i++) {
+                String p = pkgs[i] == null ? "" : pkgs[i].trim();
+                if (p.isEmpty() || c.allowedPackages.contains(p)) continue;
+                c.allowedPackages.add(p);
+                c.allowedPkgList.add(p);
+                String n = (names != null && i < names.length && names[i] != null && !names[i].trim().isEmpty())
+                    ? names[i].trim()
+                    : p;
+                c.allowedNameList.add(n);
+            }
+        }
+        return c;
+    }
+
+    public void saveActiveState(Context ctx) {
+        JSONArray pkgArr = new JSONArray(allowedPkgList);
+        JSONArray nameArr = new JSONArray(allowedNameList);
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+            .putBoolean(KEY_ACTIVE_GUARD, true)
+            .putString(KEY_SESSION_ID, sessionId)
+            .putString(KEY_ACTIVE_TASK_TITLE, taskTitle)
+            .putLong(KEY_ACTIVE_STARTED_AT, startedAtMs)
+            .putLong(KEY_ACTIVE_END_AT, endAtMs)
+            .putBoolean(KEY_ACTIVE_STRICT, strictMode)
+            .putBoolean(KEY_ACTIVE_FORCE_LOCK, forceLock)
+            .putInt(KEY_ACTIVE_GRACE_SEC, leaveGraceSec)
+            .putString(KEY_ACTIVE_LOCK_PIN, lockPin)
+            .putString(KEY_ACTIVE_PIN_MODE, pinMode)
+            .putString(KEY_ACTIVE_LOCK_MOTTO, lockMotto)
+            .putString(KEY_ACTIVE_ALLOWED_PKGS, pkgArr.toString())
+            .putString(KEY_ACTIVE_ALLOWED_NAMES, nameArr.toString())
+            .putBoolean(KEY_ACTIVE_SOUND, soundEnabled)
+            .putBoolean(KEY_ACTIVE_VIBRATE, vibrateEnabled)
+            .putBoolean(KEY_ACTIVE_PAUSED, isPaused)
+            .putInt(KEY_DISTRACTION_COUNT, distractionCount)
+            .putLong(KEY_DISTRACTION_TOTAL_MS, distractionTotalMs)
+            .putBoolean(KEY_UNLOCKED_EARLY, unlockedEarlyByPin)
+            .apply();
+    }
+
+    public static FocusGuardConfig loadActiveState(Context ctx) {
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (!prefs.getBoolean(KEY_ACTIVE_GUARD, false)) return null;
+
+        FocusGuardConfig c = new FocusGuardConfig();
+        c.sessionId = safeStr(prefs.getString(KEY_SESSION_ID, ""), "");
+        if (c.sessionId.isEmpty()) return null;
+        c.taskTitle = safeStr(prefs.getString(KEY_ACTIVE_TASK_TITLE, "专注学习"), "专注学习");
+        c.startedAtMs = prefs.getLong(KEY_ACTIVE_STARTED_AT, System.currentTimeMillis());
+        c.endAtMs = prefs.getLong(KEY_ACTIVE_END_AT, 0L);
+        c.strictMode = prefs.getBoolean(KEY_ACTIVE_STRICT, true);
+        c.forceLock = prefs.getBoolean(KEY_ACTIVE_FORCE_LOCK, false);
+        c.leaveGraceSec = Math.max(5, prefs.getInt(KEY_ACTIVE_GRACE_SEC, 20));
+        c.lockPin = safeStr(prefs.getString(KEY_ACTIVE_LOCK_PIN, ""), "");
+        c.pinMode = safeStr(prefs.getString(KEY_ACTIVE_PIN_MODE, "custom"), "custom");
+        c.lockMotto = safeStr(prefs.getString(KEY_ACTIVE_LOCK_MOTTO, DEFAULT_LOCK_MOTTO), DEFAULT_LOCK_MOTTO);
+        c.soundEnabled = prefs.getBoolean(KEY_ACTIVE_SOUND, true);
+        c.vibrateEnabled = prefs.getBoolean(KEY_ACTIVE_VIBRATE, true);
+        c.isPaused = prefs.getBoolean(KEY_ACTIVE_PAUSED, false);
+        c.distractionCount = prefs.getInt(KEY_DISTRACTION_COUNT, 0);
+        c.distractionTotalMs = prefs.getLong(KEY_DISTRACTION_TOTAL_MS, 0L);
+        c.unlockedEarlyByPin = prefs.getBoolean(KEY_UNLOCKED_EARLY, false);
+
+        try {
+            JSONArray pkgs = new JSONArray(prefs.getString(KEY_ACTIVE_ALLOWED_PKGS, "[]"));
+            JSONArray names = new JSONArray(prefs.getString(KEY_ACTIVE_ALLOWED_NAMES, "[]"));
+            for (int i = 0; i < pkgs.length(); i++) {
+                String p = pkgs.optString(i, "").trim();
+                if (p.isEmpty() || c.allowedPackages.contains(p)) continue;
+                c.allowedPackages.add(p);
+                c.allowedPkgList.add(p);
+                String n = i < names.length() ? names.optString(i, p).trim() : p;
+                c.allowedNameList.add(n.isEmpty() ? p : n);
+            }
+        } catch (Exception ignored) {
+        }
+        return c;
+    }
+
+    public static void clearActiveState(Context ctx) {
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit().putBoolean(KEY_ACTIVE_GUARD, false).apply();
+    }
+
+    public void persistStats(Context ctx) {
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+            .putString(KEY_SESSION_ID, sessionId)
+            .putInt(KEY_DISTRACTION_COUNT, distractionCount)
+            .putLong(KEY_DISTRACTION_TOTAL_MS, distractionTotalMs)
+            .putBoolean(KEY_UNLOCKED_EARLY, unlockedEarlyByPin)
+            .apply();
+    }
+
+    public static String safeStr(String s, String fallback) {
+        return (s == null || s.trim().isEmpty()) ? fallback : s.trim();
+    }
+}

@@ -5,15 +5,16 @@ import type {
   ActiveFocusState,
   FocusFinishDraft,
   FocusMode,
-  FocusSession,
 } from '../types/models';
 import { generateId } from '../db/imageStore';
 import { DEFAULT_LOCK_MOTTO } from '../db/defaults';
 import { playFocusChime, triggerHaptic } from '../utils/feedback';
-import { computeFocusTiming, getLocalDateKey } from '../utils/dateAndStats';
+import { buildFocusSessionRecord } from '../utils/focusSessionBuilder';
+import { computeFocusTiming } from '../utils/dateAndStats';
 import {
   consumeNativeGuardStats,
   generateRandomPin,
+  isNativeFocusGuardRunning,
   pauseNativeFocusGuard,
   resumeNativeFocusGuard,
   startNativeFocusGuard,
@@ -171,6 +172,42 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     },
     [settings.soundEnabled, settings.vibrateEnabled, toast],
   );
+
+  // 冷启动恢复运行中会话时，自动核查并补拉起原生守护服务
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    if (!active || !active.isRunning || active.phase !== 'focus') return;
+    if (!active.strictMode && !active.forceLock) return;
+
+    const now = Date.now();
+    const timing = computeFocusTiming(active, now);
+    if (active.targetDurationSec > 0 && timing.isTimeUp) return;
+
+    void isNativeFocusGuardRunning(active.sessionId).then((running) => {
+      if (running) return;
+      const latest = activeRef.current;
+      if (!latest || latest.sessionId !== active.sessionId || !latest.isRunning) return;
+      const endAtMs =
+        latest.targetDurationSec > 0 ? Date.now() + Math.max(1, timing.remainingSec) * 1000 : 0;
+      const allowed = latest.forceLock ? (latest.allowedApps ?? []) : [];
+      void startNativeFocusGuard({
+        sessionId: latest.sessionId,
+        taskTitle: latest.taskTitle,
+        startedAtMs: latest.startedAt,
+        endAtMs,
+        strictMode: latest.strictMode,
+        forceLock: Boolean(latest.forceLock),
+        leaveGraceSec: latest.leaveGraceSec,
+        lockPin: latest.activeLockPin ?? '',
+        pinMode: latest.activeLockPinMode ?? 'custom',
+        lockMotto: (latest.lockMotto ?? '').trim() || DEFAULT_LOCK_MOTTO,
+        allowedPackages: allowed.map((a) => a.packageName),
+        allowedAppNames: allowed.map((a) => a.appName),
+        soundEnabled: settings.soundEnabled,
+        vibrateEnabled: settings.vibrateEnabled,
+      });
+    });
+  }, [active?.sessionId, active?.isRunning, settings.soundEnabled, settings.vibrateEnabled]);
 
   // 高频刷新 UI 显示（仅驱动渲染，真实时间始终由系统时间戳算出）
   useEffect(() => {
@@ -371,6 +408,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         void startNativeFocusGuard({
           sessionId,
           taskTitle,
+          startedAtMs: now,
           endAtMs: opts.targetDurationSec > 0 ? now + opts.targetDurationSec * 1000 : 0,
           strictMode: strictEnabled,
           forceLock: canForceLock,
@@ -492,30 +530,27 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       setActive(null);
 
       if (cur.phase === 'focus' && timing.elapsedSec >= 10) {
-        const session: FocusSession = {
-          id: generateId('ses'),
-          uuid: generateId('uuid'),
-          taskId: cur.taskId,
-          taskTitleSnapshot: cur.taskTitle,
-          subjectId: cur.subjectId,
-          dateKey: getLocalDateKey(new Date(cur.startedAt)),
-          mode: cur.mode,
-          targetDurationSec: cur.targetDurationSec,
-          effectiveDurationSec: timing.elapsedSec,
-          startedAt: cur.startedAt,
-          endedAt: now,
-          pausedTotalSec: Math.round(cur.pausedTotalMs / 1000),
-          strictMode: cur.strictMode,
-          distractionCount: cur.distractionCount,
-          distractionTotalSec: Math.round(cur.distractionTotalMs / 1000),
-          status: 'abandoned',
-          abandonReason: reason,
-          createdAt: now,
-          updatedAt: now,
-          syncStatus: 'local',
-          peerReviewStatus: 'none',
-        };
-        await saveSession(session);
+        await saveSession(
+          buildFocusSessionRecord(
+            {
+              mode: cur.mode,
+              taskId: cur.taskId,
+              taskTitle: cur.taskTitle,
+              subjectId: cur.subjectId,
+              targetDurationSec: cur.targetDurationSec,
+              effectiveDurationSec: timing.elapsedSec,
+              startedAt: cur.startedAt,
+              endedAt: now,
+              pausedTotalSec: Math.round(cur.pausedTotalMs / 1000),
+              strictMode: cur.strictMode,
+              distractionCount: cur.distractionCount,
+              distractionTotalSec: Math.round(cur.distractionTotalMs / 1000),
+              status: 'abandoned',
+              abandonReason: reason,
+            },
+            now,
+          ),
+        );
         toast('已记录本次专注（未计入已完成统计）', 'info');
       } else {
         toast('已取消本次专注', 'info');
@@ -528,30 +563,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     const draft = pendingFinishDraft;
     setPendingFinishDraft(null);
     if (!draft) return;
-    const now = Date.now();
-    await saveSession({
-      id: generateId('ses'),
-      uuid: generateId('uuid'),
-      taskId: draft.taskId,
-      taskTitleSnapshot: draft.taskTitle,
-      subjectId: draft.subjectId,
-      dateKey: getLocalDateKey(new Date(draft.startedAt)),
-      mode: draft.mode,
-      targetDurationSec: draft.targetDurationSec,
-      effectiveDurationSec: draft.effectiveDurationSec,
-      startedAt: draft.startedAt,
-      endedAt: draft.endedAt,
-      pausedTotalSec: draft.pausedTotalSec,
-      strictMode: draft.strictMode,
-      distractionCount: draft.distractionCount,
-      distractionTotalSec: draft.distractionTotalSec,
-      status: draft.status,
-      abandonReason: draft.abandonReason,
-      createdAt: now,
-      updatedAt: now,
-      syncStatus: 'local',
-      peerReviewStatus: 'none',
-    });
+    await saveSession(buildFocusSessionRecord(draft));
     toast('专注记录已自动保存', 'success');
   }, [pendingFinishDraft, saveSession, toast]);
 
@@ -559,32 +571,13 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     async (payload: { reflection: string; proofImageId?: string; markTaskCompleted: boolean }) => {
       const draft = pendingFinishDraft;
       if (!draft) return;
-      const now = Date.now();
-      await saveSession({
-        id: generateId('ses'),
-        uuid: generateId('uuid'),
-        taskId: draft.taskId,
-        taskTitleSnapshot: draft.taskTitle,
-        subjectId: draft.subjectId,
-        dateKey: getLocalDateKey(new Date(draft.startedAt)),
-        mode: draft.mode,
-        targetDurationSec: draft.targetDurationSec,
-        effectiveDurationSec: draft.effectiveDurationSec,
-        startedAt: draft.startedAt,
-        endedAt: draft.endedAt,
-        pausedTotalSec: draft.pausedTotalSec,
-        strictMode: draft.strictMode,
-        distractionCount: draft.distractionCount,
-        distractionTotalSec: draft.distractionTotalSec,
-        status: draft.status,
-        abandonReason: draft.abandonReason,
-        reflection: payload.reflection.trim() || undefined,
-        proofImageId: payload.proofImageId,
-        createdAt: now,
-        updatedAt: now,
-        syncStatus: 'local',
-        peerReviewStatus: 'none',
-      });
+      await saveSession(
+        buildFocusSessionRecord({
+          ...draft,
+          reflection: payload.reflection,
+          proofImageId: payload.proofImageId,
+        }),
+      );
       if (payload.markTaskCompleted && draft.taskId) {
         const target = tasks.find((t) => t.id === draft.taskId);
         if (target && !target.completed) {
@@ -624,30 +617,24 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       if (!m) return;
       setPendingMicro5(null);
       // 先把刚完成的 5 分钟悄悄记下来，确保每一分钟都算数
-      const now = Date.now();
-      void saveSession({
-        id: generateId('ses'),
-        uuid: generateId('uuid'),
-        taskId: m.taskId,
-        taskTitleSnapshot: `${m.taskTitle}（5分钟起步）`,
-        subjectId: m.subjectId,
-        dateKey: getLocalDateKey(new Date(m.startedAt)),
-        mode: 'micro5',
-        targetDurationSec: 300,
-        effectiveDurationSec: 300,
-        startedAt: m.startedAt,
-        endedAt: m.endedAt,
-        pausedTotalSec: 0,
-        strictMode: m.strictMode,
-        distractionCount: m.distractionCount,
-        distractionTotalSec: m.distractionTotalSec,
-        status: 'completed',
-        reflection: '通过 5 分钟微起步顺利进入状态',
-        createdAt: now,
-        updatedAt: now,
-        syncStatus: 'local',
-        peerReviewStatus: 'none',
-      });
+      void saveSession(
+        buildFocusSessionRecord({
+          mode: 'micro5',
+          taskId: m.taskId,
+          taskTitle: `${m.taskTitle}（5分钟起步）`,
+          subjectId: m.subjectId,
+          targetDurationSec: 300,
+          effectiveDurationSec: 300,
+          startedAt: m.startedAt,
+          endedAt: m.endedAt,
+          pausedTotalSec: 0,
+          strictMode: m.strictMode,
+          distractionCount: m.distractionCount,
+          distractionTotalSec: m.distractionTotalSec,
+          status: 'completed',
+          reflection: '通过 5 分钟微起步顺利进入状态',
+        }),
+      );
       startFocus({
         mode,
         targetDurationSec: mode === 'pomodoro' ? (targetMinutes ?? settings.pomodoroFocusMin) * 60 : 0,
