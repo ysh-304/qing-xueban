@@ -21,12 +21,31 @@ import {
 import { useAppData } from '../context/AppDataContext';
 import { ModalShell } from '../components/ModalShell';
 import { SubjectIcon } from '../components/SubjectIcon';
+import { AutoUpdateCard } from '../components/AutoUpdateCard';
+import { APP_VERSION } from '../constants/version';
+import type { RemoteReleaseInfo } from '../utils/updater';
 import { SUBJECT_COLOR_PRESETS, SUBJECT_ICON_OPTIONS } from '../db/defaults';
 import { exportBackupJson, exportSessionsCsv, importBackupJson } from '../utils/exportImport';
 import { formatBytes, formatDurationZh, getLocalDateKey } from '../utils/dateAndStats';
 import type { Subject, ThemeMode } from '../types/models';
 
-export function ProfilePage() {
+export interface ProfilePageProps {
+  autoUpdateEnabled: boolean;
+  onToggleAutoUpdate: (enabled: boolean) => void;
+  checkingUpdate: boolean;
+  latestRelease: RemoteReleaseInfo | null;
+  onCheckUpdate: () => void;
+  onOpenUpdaterPanel: () => void;
+}
+
+export function ProfilePage({
+  autoUpdateEnabled,
+  onToggleAutoUpdate,
+  checkingUpdate,
+  latestRelease,
+  onCheckUpdate,
+  onOpenUpdaterPanel,
+}: ProfilePageProps) {
   const {
     subjects,
     sessions,
@@ -174,7 +193,7 @@ export function ProfilePage() {
           />
           <div>
             <h2 className="text-lg font-bold">轻学伴 · 单人自用版</h2>
-            <p className="text-xs text-blue-200">v1.1.0 · 100% 本地离线 · 无广告</p>
+            <p className="text-xs text-blue-200">v{APP_VERSION} · 100% 本地离线 · 无广告</p>
           </div>
         </div>
         <div className="mt-4 grid grid-cols-3 gap-2 text-center">
@@ -195,6 +214,17 @@ export function ProfilePage() {
           </div>
         </div>
       </section>
+
+      {/* 应用内自动更新 */}
+      <AutoUpdateCard
+        autoUpdateEnabled={autoUpdateEnabled}
+        onToggleAutoUpdate={onToggleAutoUpdate}
+        checkingUpdate={checkingUpdate}
+        latestRelease={latestRelease}
+        onCheckUpdate={onCheckUpdate}
+        onOpenUpdaterPanel={onOpenUpdaterPanel}
+        onNotify={toast}
+      />
 
       {/* 外观主题（含宿舍熄灯护眼深色模式） */}
       <section className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">

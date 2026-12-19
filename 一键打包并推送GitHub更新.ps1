@@ -141,6 +141,16 @@ if ($Version -and $Version -ne $pkgObj.version) {
   }
   $gradleRaw = $gradleRaw -replace 'versionName\s+"[^"]+"', "versionName `"$Version`""
   [System.IO.File]::WriteAllText($gradlePath, $gradleRaw, [System.Text.UTF8Encoding]::new($false))
+
+  $verTsPath = Join-Path $appDir 'src\constants\version.ts'
+  if (Test-Path -LiteralPath $verTsPath) {
+    $verTsRaw = [System.IO.File]::ReadAllText($verTsPath, [System.Text.UTF8Encoding]::new($false))
+    $verTsRaw = $verTsRaw -replace "APP_VERSION = '[^']+'", "APP_VERSION = '$Version'"
+    if ($newCode) {
+      $verTsRaw = $verTsRaw -replace 'APP_VERSION_CODE = \d+', "APP_VERSION_CODE = $newCode"
+    }
+    [System.IO.File]::WriteAllText($verTsPath, $verTsRaw, [System.Text.UTF8Encoding]::new($false))
+  }
 }
 
 $pkgObj = Get-Content -LiteralPath $pkgPath -Raw -Encoding UTF8 | ConvertFrom-Json

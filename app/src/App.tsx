@@ -4,13 +4,16 @@ import { FocusProvider } from './context/FocusContext';
 import { BottomNav } from './components/BottomNav';
 import { FloatingFocusPill } from './components/FloatingFocusPill';
 import { FocusFinishModal } from './components/FocusFinishModal';
+import { UpdateModal } from './components/UpdateModal';
+import { useAppUpdater } from './hooks/useAppUpdater';
 import { TodayPage } from './pages/TodayPage';
 import { FocusPage } from './pages/FocusPage';
 import { ReviewPage } from './pages/ReviewPage';
 import { ProfilePage } from './pages/ProfilePage';
 
 function AppShell() {
-  const { ready, activeTab } = useAppData();
+  const { ready, activeTab, toast } = useAppData();
+  const updater = useAppUpdater(toast);
 
   if (!ready) {
     return (
@@ -28,10 +31,26 @@ function AppShell() {
         {activeTab === 'today' && <TodayPage />}
         {activeTab === 'focus' && <FocusPage />}
         {activeTab === 'review' && <ReviewPage />}
-        {activeTab === 'profile' && <ProfilePage />}
+        {activeTab === 'profile' && (
+          <ProfilePage
+            autoUpdateEnabled={updater.autoUpdateEnabled}
+            onToggleAutoUpdate={updater.toggleAutoUpdate}
+            checkingUpdate={updater.checkingUpdate}
+            latestRelease={updater.latestRelease}
+            onCheckUpdate={() => void updater.manualCheckUpdate()}
+            onOpenUpdaterPanel={() => void updater.openUpdaterPanel()}
+          />
+        )}
       </main>
-      <BottomNav />
+      <BottomNav hasAppUpdate={Boolean(updater.latestRelease?.hasUpdate)} />
       <FocusFinishModal />
+      <UpdateModal
+        open={updater.updateModalOpen}
+        info={updater.latestRelease}
+        onClose={() => updater.setUpdateModalOpen(false)}
+        onNotify={toast}
+        onIgnoreThisVersion={updater.ignoreVersion}
+      />
     </div>
   );
 }

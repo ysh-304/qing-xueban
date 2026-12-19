@@ -8,6 +8,7 @@ import {
 } from './dateAndStats';
 import type { DailySummary, ExamCountdown, FocusSession, StudyTask, Subject } from '../types/models';
 import { buildWidgetSnapshot } from './widgetBridge';
+import { buildApkCandidateUrls, compareVersions } from './updater';
 
 describe('computeFocusTiming 时间戳防漂移计算', () => {
   it('模拟锁屏跨后台 2 分钟，精确还原经过秒数与剩余秒数', () => {
@@ -206,5 +207,22 @@ describe('buildWidgetSnapshot 桌面小组件快照生成', () => {
     expect(snap.todayEffectiveMin).toBe(30);
     expect(snap.countdownTitle).toBe('期末考试周');
     expect(snap.countdownDays).toBe(10);
+  });
+});
+
+describe('应用内自动更新工具函数', () => {
+  it('正确比较语义版本号', () => {
+    expect(compareVersions('1.2.0', '1.1.0')).toBe(1);
+    expect(compareVersions('2.0.0', '1.9.0')).toBe(1);
+    expect(compareVersions('v1.2.0', '1.2.0')).toBe(0);
+    expect(compareVersions('1.1.0', '1.2.0')).toBe(-1);
+  });
+
+  it('构建包含加速镜像与官方直链的多线路候选地址', () => {
+    const raw = 'https://github.com/ysh-304/qing-xueban/releases/download/v1.2.0/QingXueBan-v1.2.0.apk';
+    const list = buildApkCandidateUrls(raw);
+    expect(list.length).toBeGreaterThanOrEqual(3);
+    expect(list[list.length - 1]).toBe(raw);
+    expect(list.some((u) => u.includes('ghfast.top'))).toBe(true);
   });
 });

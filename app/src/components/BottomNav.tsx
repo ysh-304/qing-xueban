@@ -9,7 +9,7 @@ const ITEMS: Array<{ key: TabKey; label: string; icon: typeof CalendarCheck2 }> 
   { key: 'profile', label: '我的', icon: UserRound },
 ];
 
-export function BottomNav() {
+export function BottomNav({ hasAppUpdate = false }: { hasAppUpdate?: boolean }) {
   const { activeTab, setActiveTab } = useAppData();
   const { active } = useFocus();
 
@@ -19,7 +19,8 @@ export function BottomNav() {
         {ITEMS.map((item) => {
           const Icon = item.icon;
           const selected = activeTab === item.key;
-          const showDot = item.key === 'focus' && Boolean(active);
+          const showFocusDot = item.key === 'focus' && Boolean(active);
+          const showUpdateDot = item.key === 'profile' && hasAppUpdate;
           return (
             <button
               key={item.key}
@@ -37,8 +38,11 @@ export function BottomNav() {
                 }`}
               >
                 <Icon className="h-[19px] w-[19px]" strokeWidth={selected ? 2.3 : 1.9} />
-                {showDot && (
+                {showFocusDot && (
                   <span className="absolute right-2.5 top-0.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-white dark:ring-slate-900" />
+                )}
+                {showUpdateDot && (
+                  <span className="absolute right-2.5 top-0.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900" />
                 )}
               </span>
               <span className="text-[11px] font-medium">{item.label}</span>
