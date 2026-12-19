@@ -1,0 +1,7 @@
+{
+    "version":  "1.4.0",
+    "publishedAt":  "2026-12-19",
+    "notes":  "1. 严格专注重磅升级：新增 Android 原生前台守护服务，亮屏切出超宽限秒数立即弹高优先级横幅预警 + 响铃连续震动（每 15 秒催回；熄屏写纸质题绝不误报）\n2. 新增「强制锁手机（纯数字密码解锁 · 禁用指纹与面容）」：亮屏切出超宽限即弹出全局全屏锁屏遮罩盖住其他 App，仅支持 4~6 位自定义密码或随机 6 位防冲动口令手动解锁，App 内提前暂停/结算/放弃同样需输密码，倒计时结束 100% 自动解锁\n3. 保留 V1.1~V1.3 桌面小组件、应用内自动直装更新与灵活可自定义科目标签",
+    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v1.4.0/QingXueBan-v1.4.0.apk",
+    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v1.4.0"
+}
