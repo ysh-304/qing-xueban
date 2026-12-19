@@ -65,7 +65,7 @@ interface AppDataContextValue {
   toast: (message: string, tone?: 'info' | 'success' | 'warning') => void;
   reloadAll: () => Promise<void>;
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
-  saveSubject: (subject: Omit<Subject, 'createdAt' | 'updatedAt' | 'id'> & { id?: string }) => Promise<void>;
+  saveSubject: (subject: Omit<Subject, 'createdAt' | 'updatedAt' | 'id'> & { id?: string }) => Promise<Subject>;
   removeSubject: (subjectId: string) => Promise<void>;
   saveTask: (task: Partial<StudyTask> & { title: string; subjectId: string; dateKey: string }) => Promise<StudyTask>;
   toggleTaskComplete: (taskId: string) => Promise<void>;
@@ -226,11 +226,12 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   );
 
   const saveSubject = useCallback(
-    async (input: Omit<Subject, 'createdAt' | 'updatedAt' | 'id'> & { id?: string }) => {
+    async (input: Omit<Subject, 'createdAt' | 'updatedAt' | 'id'> & { id?: string }): Promise<Subject> => {
       const now = Date.now();
+      let saved: Subject;
       if (input.id) {
         const existing = subjects.find((s) => s.id === input.id);
-        await putOne<Subject>(STORES.subjects, {
+        saved = {
           id: input.id,
           name: input.name.trim(),
           color: input.color,
@@ -240,9 +241,9 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
           createdAt: existing?.createdAt ?? now,
           updatedAt: now,
           syncStatus: 'local',
-        });
+        };
       } else {
-        await putOne<Subject>(STORES.subjects, {
+        saved = {
           id: generateId('sub'),
           name: input.name.trim(),
           color: input.color,
@@ -251,9 +252,11 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
           createdAt: now,
           updatedAt: now,
           syncStatus: 'local',
-        });
+        };
       }
+      await putOne<Subject>(STORES.subjects, saved);
       await reloadAll();
+      return saved;
     },
     [subjects, reloadAll],
   );

@@ -19,6 +19,7 @@ import { useAppData } from '../context/AppDataContext';
 import { useFocus } from '../context/FocusContext';
 import { ModalShell } from '../components/ModalShell';
 import { SubjectIcon } from '../components/SubjectIcon';
+import { SubjectPicker } from '../components/SubjectPicker';
 import { MICRO_STEP_PRESETS, SUBJECT_COLOR_PRESETS } from '../db/defaults';
 import { formatDateLabel, getDaysDiffFromToday, getLocalDateKey } from '../utils/dateAndStats';
 import type { ExamCountdown, StudyTask } from '../types/models';
@@ -87,7 +88,7 @@ export function TodayPage() {
     if (widgetLaunchSignal.type === 'new_task') {
       setEditingTask(null);
       setTaskTitle('');
-      setTaskSubjectId(subjects[0]?.id ?? 'other');
+      setTaskSubjectId('other');
       setTaskMinutes(settings.pomodoroFocusMin || 25);
       setTaskMicroStep('');
       setTaskPriority('medium');
@@ -133,7 +134,7 @@ export function TodayPage() {
   const openNewTask = () => {
     setEditingTask(null);
     setTaskTitle('');
-    setTaskSubjectId(subjects[0]?.id ?? 'other');
+    setTaskSubjectId('other');
     setTaskMinutes(settings.pomodoroFocusMin || 25);
     setTaskMicroStep('');
     setTaskPriority('medium');
@@ -564,13 +565,15 @@ export function TodayPage() {
                         )}
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                        <span
-                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-white"
-                          style={{ backgroundColor: sub?.color ?? '#64748B' }}
-                        >
-                          <SubjectIcon name={sub?.icon ?? 'Layers'} className="h-3 w-3" />
-                          {sub?.name ?? '其他'}
-                        </span>
+                        {task.subjectId !== 'other' && sub && (
+                          <span
+                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-white"
+                            style={{ backgroundColor: sub.color }}
+                          >
+                            <SubjectIcon name={sub.icon} className="h-3 w-3" />
+                            {sub.name}
+                          </span>
+                        )}
                         <span className="tabular-nums">约 {task.estimatedMinutes} 分钟</span>
                         {task.microStep && (
                           <span className="truncate text-cyan-700 dark:text-cyan-400">
@@ -650,28 +653,11 @@ export function TodayPage() {
             />
           </div>
 
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-600 dark:text-slate-300">
-              所属科目
-            </label>
-            <div className="flex flex-wrap gap-1.5">
-              {subjects.map((sub) => (
-                <button
-                  key={sub.id}
-                  type="button"
-                  onClick={() => setTaskSubjectId(sub.id)}
-                  className={`flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition ${
-                    taskSubjectId === sub.id
-                      ? 'text-white shadow-sm'
-                      : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                  }`}
-                  style={taskSubjectId === sub.id ? { backgroundColor: sub.color } : undefined}
-                >
-                  {sub.name}
-                </button>
-              ))}
-            </div>
-          </div>
+          <SubjectPicker
+            value={taskSubjectId}
+            onChange={setTaskSubjectId}
+            label="科目标签（可选，默认不分类）"
+          />
 
           <div className="grid grid-cols-2 gap-3">
             <div>

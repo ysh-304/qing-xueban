@@ -152,7 +152,7 @@ export async function initDatabase(): Promise<void> {
   } else if (!existingSubjects.some((s) => s.id === 'other')) {
     await putOne<Subject>(STORES.subjects, {
       id: 'other',
-      name: '其他',
+      name: '不分类',
       color: '#64748B',
       icon: 'Layers',
       sortOrder: 99,

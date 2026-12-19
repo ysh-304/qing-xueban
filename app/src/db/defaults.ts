@@ -59,7 +59,7 @@ export function createDefaultSubjects(now: number = Date.now()): Subject[] {
     { id: 'thesis', name: '论文/大作业', color: '#7C3AED', icon: 'FileText', sortOrder: 4, createdAt: now, updatedAt: now, syncStatus: 'local' },
     { id: 'coding', name: '编程/刷题', color: '#059669', icon: 'Code2', sortOrder: 5, createdAt: now, updatedAt: now, syncStatus: 'local' },
     { id: 'reading', name: '早起/阅读', color: '#D97706', icon: 'Sunrise', sortOrder: 6, createdAt: now, updatedAt: now, syncStatus: 'local' },
-    { id: 'other', name: '其他', color: '#64748B', icon: 'Layers', sortOrder: 99, isDefault: true, createdAt: now, updatedAt: now, syncStatus: 'local' },
+    { id: 'other', name: '不分类', color: '#64748B', icon: 'Layers', sortOrder: 99, isDefault: true, createdAt: now, updatedAt: now, syncStatus: 'local' },
   ];
 }
 

@@ -17,6 +17,7 @@ import {
 import { useAppData } from '../context/AppDataContext';
 import { useFocus } from '../context/FocusContext';
 import { SubjectIcon } from '../components/SubjectIcon';
+import { SubjectPicker } from '../components/SubjectPicker';
 import { computeFocusTiming, formatTimerSeconds, getLocalDateKey, getModeLabel } from '../utils/dateAndStats';
 import type { FocusMode, WhiteNoiseType } from '../types/models';
 
@@ -37,7 +38,7 @@ const NOISE_OPTIONS: Array<{ key: WhiteNoiseType; label: string; icon: typeof Vo
 const COUNTDOWN_PRESETS = [15, 30, 45, 60, 90, 120];
 
 export function FocusPage() {
-  const { subjects, subjectMap, tasks, settings } = useAppData();
+  const { subjectMap, tasks, settings } = useAppData();
   const {
     active,
     nowMs,
@@ -55,7 +56,7 @@ export function FocusPage() {
   const [pomodoroMin, setPomodoroMin] = useState<number>(settings.pomodoroFocusMin || 25);
   const [countdownMin, setCountdownMin] = useState<number>(45);
   const [selectedTaskId, setSelectedTaskId] = useState<string>('');
-  const [selectedSubjectId, setSelectedSubjectId] = useState<string>(subjects[0]?.id ?? 'math');
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string>('other');
   const [customTitle, setCustomTitle] = useState<string>('');
   const [strictMode, setStrictMode] = useState<boolean>(settings.strictModeDefault);
 
@@ -142,7 +143,9 @@ export function FocusPage() {
             {active
               ? active.phase === 'break'
                 ? '短暂休息'
-                : `${boundSubject?.name ?? '其他'} · ${getModeLabel(active.mode)}`
+                : active.subjectId === 'other'
+                  ? `自由专注 · ${getModeLabel(active.mode)}`
+                  : `${boundSubject?.name ?? '自由专注'} · ${getModeLabel(active.mode)}`
               : getModeLabel(selectedMode)}
           </span>
 
@@ -327,7 +330,10 @@ export function FocusPage() {
                 <option value="">不关联任务，自由专注</option>
                 {todayTasks.map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.title}（{subjectMap.get(t.subjectId)?.name ?? '其他'}）
+                    {t.title}
+                    {t.subjectId !== 'other' && subjectMap.get(t.subjectId)
+                      ? `（${subjectMap.get(t.subjectId)?.name}）`
+                      : ''}
                   </option>
                 ))}
               </select>
@@ -343,23 +349,11 @@ export function FocusPage() {
                 placeholder="本次专注内容（如：刷一套六级阅读真题）"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               />
-              <div className="flex flex-wrap gap-1.5">
-                {subjects.map((sub) => (
-                  <button
-                    key={sub.id}
-                    type="button"
-                    onClick={() => setSelectedSubjectId(sub.id)}
-                    className={`rounded-full px-3 py-1 text-xs font-medium transition ${
-                      selectedSubjectId === sub.id
-                        ? 'text-white'
-                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                    }`}
-                    style={selectedSubjectId === sub.id ? { backgroundColor: sub.color } : undefined}
-                  >
-                    {sub.name}
-                  </button>
-                ))}
-              </div>
+              <SubjectPicker
+                value={selectedSubjectId}
+                onChange={setSelectedSubjectId}
+                label="科目标签（可选）"
+              />
             </div>
           )}
 
