@@ -1,0 +1,149 @@
+package com.qingxueban.app.widget;
+
+import android.appwidget.AppWidgetManager;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+
+import com.qingxueban.app.R;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+public final class WidgetStorage {
+    private static final String PREFS_NAME = "qingxueban_widget_prefs";
+    private static final String KEY_SNAPSHOT = "snapshot_json";
+    private static final String KEY_PENDING_TOGGLES = "pending_toggles_json";
+    private static final String KEY_LAUNCH_ACTION = "pending_launch_action";
+
+    private WidgetStorage() {}
+
+    private static SharedPreferences getPrefs(Context ctx) {
+        return ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    public static void saveSnapshot(Context ctx, String snapshotJson) {
+        getPrefs(ctx).edit().putString(KEY_SNAPSHOT, snapshotJson).apply();
+    }
+
+    public static JSONObject getSnapshot(Context ctx) {
+        String raw = getPrefs(ctx).getString(KEY_SNAPSHOT, null);
+        if (raw == null || raw.isEmpty()) return null;
+        try {
+            return new JSONObject(raw);
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
+    public static void toggleTaskAndEnqueue(Context ctx, String taskId) {
+        if (taskId == null || taskId.isEmpty()) return;
+        SharedPreferences prefs = getPrefs(ctx);
+        String rawSnap = prefs.getString(KEY_SNAPSHOT, null);
+        if (rawSnap == null || rawSnap.isEmpty()) return;
+
+        try {
+            JSONObject snap = new JSONObject(rawSnap);
+            JSONArray tasks = snap.optJSONArray("tasks");
+            if (tasks == null) return;
+
+            boolean found = false;
+            boolean nextCompleted = false;
+            int completedCount = 0;
+
+            for (int i = 0; i < tasks.length(); i++) {
+                JSONObject t = tasks.optJSONObject(i);
+                if (t == null) continue;
+                if (taskId.equals(t.optString("id"))) {
+                    nextCompleted = !t.optBoolean("completed", false);
+                    t.put("completed", nextCompleted);
+                    found = true;
+                }
+                if (t.optBoolean("completed", false)) {
+                    completedCount++;
+                }
+            }
+
+            if (!found) return;
+            snap.put("completedTodayTasks", completedCount);
+
+            String rawPending = prefs.getString(KEY_PENDING_TOGGLES, "[]");
+            JSONArray pending;
+            try {
+                pending = new JSONArray(rawPending);
+            } catch (JSONException e) {
+                pending = new JSONArray();
+            }
+
+            JSONObject evt = new JSONObject();
+            evt.put("taskId", taskId);
+            evt.put("completed", nextCompleted);
+            evt.put("toggledAt", System.currentTimeMillis());
+            pending.put(evt);
+
+            prefs.edit()
+                .putString(KEY_SNAPSHOT, snap.toString())
+                .putString(KEY_PENDING_TOGGLES, pending.toString())
+                .apply();
+        } catch (JSONException ignored) {
+            // 忽略异常快照
+        }
+    }
+
+    public static JSONArray consumePendingToggles(Context ctx) {
+        SharedPreferences prefs = getPrefs(ctx);
+        String raw = prefs.getString(KEY_PENDING_TOGGLES, "[]");
+        prefs.edit().remove(KEY_PENDING_TOGGLES).apply();
+        try {
+            return new JSONArray(raw);
+        } catch (JSONException e) {
+            return new JSONArray();
+        }
+    }
+
+    public static void saveLaunchAction(Context ctx, String actionType) {
+        if (actionType == null || actionType.isEmpty()) return;
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("type", actionType);
+            obj.put("ts", System.currentTimeMillis());
+            getPrefs(ctx).edit().putString(KEY_LAUNCH_ACTION, obj.toString()).apply();
+        } catch (JSONException ignored) {
+        }
+    }
+
+    public static String consumeLaunchAction(Context ctx) {
+        SharedPreferences prefs = getPrefs(ctx);
+        String raw = prefs.getString(KEY_LAUNCH_ACTION, null);
+        if (raw != null) {
+            prefs.edit().remove(KEY_LAUNCH_ACTION).apply();
+        }
+        return raw;
+    }
+
+    public static void refreshAllWidgets(Context ctx) {
+        Context appCtx = ctx.getApplicationContext();
+        AppWidgetManager manager = AppWidgetManager.getInstance(appCtx);
+
+        ComponentName todoComp = new ComponentName(appCtx, TodoListWidgetProvider.class);
+        int[] todoIds = manager.getAppWidgetIds(todoComp);
+        if (todoIds != null && todoIds.length > 0) {
+            manager.notifyAppWidgetViewDataChanged(todoIds, R.id.widget_task_list);
+            Intent intent = new Intent(appCtx, TodoListWidgetProvider.class);
+            intent.setAction(AppWidgetManager.ACTION_APPWIDGET_UPDATE);
+            intent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, todoIds);
+            appCtx.sendBroadcast(intent);
+        }
+
+        ComponentName sumComp = new ComponentName(appCtx, FocusSummaryWidgetProvider.class);
+        int[] sumIds = manager.getAppWidgetIds(sumComp);
+        if (sumIds != null && sumIds.length > 0) {
+            Intent intent = new Intent(appCtx, FocusSummaryWidgetProvider.class);
+            intent.setAction(AppWidgetManager.ACTION_APPWIDGET_UPDATE);
+            intent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, sumIds);
+            appCtx.sendBroadcast(intent);
+        }
+    }
+}

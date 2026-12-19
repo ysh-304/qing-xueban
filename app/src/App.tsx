@@ -1,0 +1,47 @@
+import { Loader2 } from 'lucide-react';
+import { AppDataProvider, useAppData } from './context/AppDataContext';
+import { FocusProvider } from './context/FocusContext';
+import { BottomNav } from './components/BottomNav';
+import { FloatingFocusPill } from './components/FloatingFocusPill';
+import { FocusFinishModal } from './components/FocusFinishModal';
+import { TodayPage } from './pages/TodayPage';
+import { FocusPage } from './pages/FocusPage';
+import { ReviewPage } from './pages/ReviewPage';
+import { ProfilePage } from './pages/ProfilePage';
+
+function AppShell() {
+  const { ready, activeTab } = useAppData();
+
+  if (!ready) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[#F5F7FB] text-slate-600 dark:bg-[#0F172A] dark:text-slate-300">
+        <Loader2 className="h-7 w-7 animate-spin text-blue-700 dark:text-sky-400" />
+        <p className="text-xs font-medium">正在加载本地学习数据…</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#F5F7FB] pt-safe text-slate-900 dark:bg-[#0F172A] dark:text-slate-100">
+      <FloatingFocusPill />
+      <main className="mx-auto max-w-2xl px-4 pb-24 pt-3">
+        {activeTab === 'today' && <TodayPage />}
+        {activeTab === 'focus' && <FocusPage />}
+        {activeTab === 'review' && <ReviewPage />}
+        {activeTab === 'profile' && <ProfilePage />}
+      </main>
+      <BottomNav />
+      <FocusFinishModal />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AppDataProvider>
+      <FocusProvider>
+        <AppShell />
+      </FocusProvider>
+    </AppDataProvider>
+  );
+}

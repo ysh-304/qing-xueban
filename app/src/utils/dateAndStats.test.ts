@@ -1,0 +1,210 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildSessionsCsv,
+  calculateFocusScore,
+  calculateStreaks,
+  computeFocusTiming,
+  escapeCsvCell,
+} from './dateAndStats';
+import type { DailySummary, ExamCountdown, FocusSession, StudyTask, Subject } from '../types/models';
+import { buildWidgetSnapshot } from './widgetBridge';
+
+describe('computeFocusTiming 时间戳防漂移计算', () => {
+  it('模拟锁屏跨后台 2 分钟，精确还原经过秒数与剩余秒数', () => {
+    const start = 1_700_000_000_000;
+    const res = computeFocusTiming(
+      {
+        accumulatedMs: 0,
+        segmentStartedAt: start,
+        isRunning: true,
+        targetDurationSec: 1500, // 25 分钟
+      },
+      start + 120_000,
+    );
+    expect(res.elapsedSec).toBe(120);
+    expect(res.remainingSec).toBe(1380);
+    expect(res.isTimeUp).toBe(false);
+  });
+
+  it('支持多次暂停后恢复，累计耗时准确无漂移', () => {
+    const resumeAt = 1_700_000_500_000;
+    const res = computeFocusTiming(
+      {
+        accumulatedMs: 300_000, // 前段已运行 5 分钟
+        segmentStartedAt: resumeAt,
+        isRunning: true,
+        targetDurationSec: 600, // 目标 10 分钟
+      },
+      resumeAt + 301_000, // 恢复后又过 301 秒，已到点
+    );
+    expect(res.elapsedSec).toBe(600);
+    expect(res.remainingSec).toBe(0);
+    expect(res.isTimeUp).toBe(true);
+    expect(res.progress).toBe(1);
+  });
+
+  it('正计时模式下 isTimeUp 始终为 false', () => {
+    const start = 1_700_000_000_000;
+    const res = computeFocusTiming(
+      {
+        accumulatedMs: 60_000,
+        segmentStartedAt: start,
+        isRunning: true,
+        targetDurationSec: 0,
+      },
+      start + 3_600_000,
+    );
+    expect(res.elapsedSec).toBe(3660);
+    expect(res.isTimeUp).toBe(false);
+  });
+});
+
+describe('calculateFocusScore 每日自律分计算', () => {
+  it('达标 + 无分心 + 任务全完成为满分 100', () => {
+    const score = calculateFocusScore({
+      effectiveSec: 1800,
+      distractionTotalSec: 0,
+      distractionCount: 0,
+      dailyGoalMin: 30,
+      completedTasks: 3,
+      totalTasks: 3,
+    });
+    expect(score).toEqual({ total: 100, goalPart: 45, purityPart: 35, taskPart: 20 });
+  });
+
+  it('存在分心时纯净分合理扣减且总分不超过 100', () => {
+    const score = calculateFocusScore({
+      effectiveSec: 1800,
+      distractionTotalSec: 600,
+      distractionCount: 2,
+      dailyGoalMin: 30,
+      completedTasks: 1,
+      totalTasks: 2,
+    });
+    expect(score.goalPart).toBe(45);
+    expect(score.purityPart).toBeLessThan(35);
+    expect(score.purityPart).toBeGreaterThan(0);
+    expect(score.taskPart).toBe(10);
+    expect(score.total).toBe(score.goalPart + score.purityPart + score.taskPart);
+  });
+
+  it('无任何有效专注时为 0 分', () => {
+    const score = calculateFocusScore({
+      effectiveSec: 0,
+      distractionTotalSec: 0,
+      distractionCount: 0,
+      dailyGoalMin: 30,
+      completedTasks: 0,
+      totalTasks: 2,
+    });
+    expect(score.total).toBe(0);
+  });
+});
+
+describe('calculateStreaks 连续火苗与保护卡衔接', () => {
+  const mk = (dateKey: string, goalMet: boolean, protectedByCard = false): DailySummary => ({
+    dateKey,
+    totalEffectiveSec: goalMet ? 1800 : 0,
+    completedSessions: goalMet ? 1 : 0,
+    completedTasks: 0,
+    distractionCount: 0,
+    focusScore: goalMet ? 80 : 0,
+    goalMet,
+    protectedByCard,
+    updatedAt: 0,
+  });
+
+  it('保护卡能无缝桥接连胜天数', () => {
+    const info = calculateStreaks(
+      [mk('2026-12-16', true), mk('2026-12-17', false, true), mk('2026-12-18', true), mk('2026-12-19', true)],
+      '2026-12-19',
+    );
+    expect(info.currentStreak).toBe(4);
+    expect(info.longestStreak).toBe(4);
+    expect(info.todayDone).toBe(true);
+    expect(info.canProtectYesterday).toBe(false);
+  });
+
+  it('昨日断签且更早有记录时提示可使用保护卡', () => {
+    const info = calculateStreaks([mk('2026-12-17', true)], '2026-12-19');
+    expect(info.currentStreak).toBe(0);
+    expect(info.longestStreak).toBe(1);
+    expect(info.yesterdayMissed).toBe(true);
+    expect(info.canProtectYesterday).toBe(true);
+  });
+});
+
+describe('CSV 导出与 UTF-8 BOM', () => {
+  it('正确转义双引号、逗号与换行', () => {
+    expect(escapeCsvCell('高数, "极限"')).toBe('"高数, ""极限"""');
+  });
+
+  it('生成的 CSV 以 UTF-8 BOM 开头且包含中文表头与记录', () => {
+    const sample: FocusSession = {
+      id: 's1',
+      taskTitleSnapshot: '六级阅读,真题',
+      subjectId: 'english',
+      dateKey: '2026-12-19',
+      mode: 'pomodoro',
+      targetDurationSec: 1500,
+      effectiveDurationSec: 1500,
+      startedAt: new Date(2026, 11, 19, 9, 0).getTime(),
+      endedAt: new Date(2026, 11, 19, 9, 25).getTime(),
+      pausedTotalSec: 0,
+      strictMode: true,
+      distractionCount: 0,
+      distractionTotalSec: 0,
+      status: 'completed',
+      reflection: '手感很好',
+      createdAt: 0,
+      updatedAt: 0,
+    };
+    const csv = buildSessionsCsv([sample], new Map([['english', '英语/四六级']]));
+    expect(csv.charCodeAt(0)).toBe(0xfeff);
+    expect(csv).toContain('日期,开始时间,结束时间');
+    expect(csv).toContain('"六级阅读,真题"');
+    expect(csv).toContain('英语/四六级');
+    expect(csv).toContain('25.0');
+  });
+});
+
+describe('buildWidgetSnapshot 桌面小组件快照生成', () => {
+  it('按未完成优先排序、正确统计今日完成数与倒计时天数', () => {
+    const subjects: Subject[] = [
+      { id: 'math', name: '高数', color: '#2563EB', icon: 'Calculator', sortOrder: 1, createdAt: 0, updatedAt: 0 },
+    ];
+    const tasks: StudyTask[] = [
+      { id: 't1', title: '已做完', subjectId: 'math', dateKey: '2026-12-19', estimatedMinutes: 25, priority: 'medium', completed: true, sortOrder: 1, createdAt: 0, updatedAt: 0 },
+      { id: 't2', title: '未做完', subjectId: 'math', dateKey: '2026-12-19', estimatedMinutes: 45, priority: 'high', completed: false, sortOrder: 2, createdAt: 0, updatedAt: 0 },
+      { id: 't3', title: '明天任务', subjectId: 'math', dateKey: '2026-12-20', estimatedMinutes: 30, priority: 'low', completed: false, sortOrder: 3, createdAt: 0, updatedAt: 0 },
+    ];
+    const countdowns: ExamCountdown[] = [
+      { id: 'c1', title: '期末考试周', targetDate: '2026-12-29', color: '#2563EB', pinned: true, createdAt: 0, updatedAt: 0 },
+    ];
+    const sessions: FocusSession[] = [
+      {
+        id: 's1', taskTitleSnapshot: '刷题', subjectId: 'math', dateKey: '2026-12-19',
+        mode: 'pomodoro', targetDurationSec: 1500, effectiveDurationSec: 1800,
+        startedAt: 0, endedAt: 0, pausedTotalSec: 0, strictMode: false,
+        distractionCount: 0, distractionTotalSec: 0, status: 'completed', createdAt: 0, updatedAt: 0,
+      },
+    ];
+    const snap = buildWidgetSnapshot({
+      todayKey: '2026-12-19',
+      isDark: true,
+      tasks,
+      sessions,
+      subjects,
+      countdowns,
+      dailyGoalMin: 30,
+      streakDays: 5,
+    });
+    expect(snap.isDark).toBe(true);
+    expect(snap.totalTodayTasks).toBe(2);
+    expect(snap.completedTodayTasks).toBe(1);
+    expect(snap.tasks[0].id).toBe('t2');
+    expect(snap.todayEffectiveMin).toBe(30);
+    expect(snap.countdownTitle).toBe('期末考试周');
+    expect(snap.countdownDays).toBe(10);
+  });
+});

@@ -1,0 +1,11 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">轻学伴</string>
+    <string name="title_activity_main">轻学伴</string>
+    <string name="package_name">com.qingxueban.app</string>
+    <string name="custom_url_scheme">com.qingxueban.app</string>
+    <string name="widget_todo_label">轻学伴 · 今日待办</string>
+    <string name="widget_todo_desc">桌面直接查看并勾选今日待办，支持快速添加与 5 分钟起步</string>
+    <string name="widget_summary_label">轻学伴 · 倒计时</string>
+    <string name="widget_summary_desc">展示置顶考试倒计时、今日专注进度与 5 分钟起步按钮</string>
+</resources>
