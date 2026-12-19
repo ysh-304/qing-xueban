@@ -171,6 +171,8 @@ export function ProfilePage({
         onRequestNotification={() => void guard.requestNotification()}
         onRequestOverlay={() => void guard.requestOverlay()}
         onRequestUsageAccess={() => void guard.requestUsageAccess()}
+        onRequestBatteryUnrestricted={() => void guard.requestBatteryUnrestricted()}
+        onRequestAccessibilityGuard={() => void guard.requestAccessibilityGuard()}
       />
 
       <section className="grid grid-cols-2 gap-2.5">

@@ -4,6 +4,9 @@ export interface FocusGuardPermissions {
   notificationGranted: boolean;
   overlayGranted: boolean;
   usageStatsGranted: boolean;
+  batteryUnrestricted: boolean;
+  accessibilityGranted: boolean;
+  isXiaomiDevice: boolean;
 }
 
 export interface InstalledAppInfo {
@@ -25,6 +28,9 @@ interface FocusGuardNative {
   requestNotificationPermission(): Promise<{ granted: boolean }>;
   openOverlaySettings(): Promise<{ granted: boolean }>;
   openUsageAccessSettings(): Promise<{ granted: boolean }>;
+  openBatteryOptimizationSettings(): Promise<{ granted: boolean }>;
+  openAccessibilitySettings(): Promise<{ granted: boolean }>;
+  openAppDetailsSettings(): Promise<{ ok: boolean }>;
   listInstalledApps(): Promise<{ apps: InstalledAppInfo[] }>;
   launchApp(options: { packageName: string }): Promise<{ ok: boolean }>;
   isGuardRunning(): Promise<{ running: boolean; sessionId: string }>;
@@ -100,7 +106,14 @@ export async function checkFocusGuardPermissions(): Promise<FocusGuardPermission
   if (!Capacitor.isNativePlatform()) {
     const webGranted =
       typeof Notification !== 'undefined' ? Notification.permission === 'granted' : false;
-    return { notificationGranted: webGranted, overlayGranted: false, usageStatsGranted: false };
+    return {
+      notificationGranted: webGranted,
+      overlayGranted: false,
+      usageStatsGranted: false,
+      batteryUnrestricted: true,
+      accessibilityGranted: false,
+      isXiaomiDevice: false,
+    };
   }
   try {
     const res = await FocusGuard.checkPermissions();
@@ -108,9 +121,19 @@ export async function checkFocusGuardPermissions(): Promise<FocusGuardPermission
       notificationGranted: Boolean(res.notificationGranted),
       overlayGranted: Boolean(res.overlayGranted),
       usageStatsGranted: Boolean(res.usageStatsGranted),
+      batteryUnrestricted: Boolean(res.batteryUnrestricted),
+      accessibilityGranted: Boolean(res.accessibilityGranted),
+      isXiaomiDevice: Boolean(res.isXiaomiDevice),
     };
   } catch {
-    return { notificationGranted: false, overlayGranted: false, usageStatsGranted: false };
+    return {
+      notificationGranted: false,
+      overlayGranted: false,
+      usageStatsGranted: false,
+      batteryUnrestricted: false,
+      accessibilityGranted: false,
+      isXiaomiDevice: false,
+    };
   }
 }
 
@@ -147,6 +170,36 @@ export async function openFocusUsageAccessSettings(): Promise<boolean> {
   try {
     const res = await FocusGuard.openUsageAccessSettings();
     return Boolean(res.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function openFocusBatteryOptimizationSettings(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  try {
+    const res = await FocusGuard.openBatteryOptimizationSettings();
+    return Boolean(res.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function openFocusAccessibilitySettings(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  try {
+    const res = await FocusGuard.openAccessibilitySettings();
+    return Boolean(res.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function openFocusAppDetailsSettings(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  try {
+    const res = await FocusGuard.openAppDetailsSettings();
+    return Boolean(res.ok);
   } catch {
     return false;
   }

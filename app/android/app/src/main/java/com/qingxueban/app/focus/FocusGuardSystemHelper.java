@@ -14,12 +14,14 @@ import android.os.Process;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.util.TypedValue;
 
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 
 import java.util.List;
+import java.util.Locale;
 
 /** 集中封装权限检查、亮屏/通话检测、震动与白名单前台应用精准识别 */
 public final class FocusGuardSystemHelper {
@@ -87,6 +89,38 @@ public final class FocusGuardSystemHelper {
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    public static boolean isIgnoringBatteryOptimizations(Context ctx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isAccessibilityGuardEnabled(Context ctx) {
+        if (FocusAccessibilityService.isConnected()) return true;
+        try {
+            String enabled = Settings.Secure.getString(
+                ctx.getContentResolver(),
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            );
+            if (TextUtils.isEmpty(enabled)) return false;
+            String pkg = ctx.getPackageName();
+            String fullName = pkg + "/" + FocusAccessibilityService.class.getName();
+            String shortName = pkg + "/.focus.FocusAccessibilityService";
+            return enabled.contains(fullName) || enabled.contains(shortName);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isXiaomiDevice() {
+        String info = (Build.MANUFACTURER + " " + Build.BRAND).toLowerCase(Locale.US);
+        return info.contains("xiaomi") || info.contains("redmi") || info.contains("poco");
     }
 
     public static boolean isScreenInteractive(Context ctx) {

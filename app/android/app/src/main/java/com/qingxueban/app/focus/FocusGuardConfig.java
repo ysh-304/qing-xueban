@@ -198,6 +198,28 @@ public class FocusGuardConfig {
             .apply();
     }
 
+    public boolean isPackageAllowed(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        if (allowedPackages.contains(pkg)) return true;
+        // Google Gemini 部分界面或语音交互会落入宿主 Google App
+        return "com.google.android.googlequicksearchbox".equals(pkg)
+            && allowedPackages.contains("com.google.android.apps.bard");
+    }
+
+    public String getAllowedAppLabel(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return "";
+        for (int i = 0; i < allowedPkgList.size(); i++) {
+            if (pkg.equals(allowedPkgList.get(i))) {
+                return i < allowedNameList.size() ? allowedNameList.get(i) : pkg;
+            }
+        }
+        if ("com.google.android.googlequicksearchbox".equals(pkg)
+            && allowedPackages.contains("com.google.android.apps.bard")) {
+            return "Gemini";
+        }
+        return "";
+    }
+
     public static String safeStr(String s, String fallback) {
         return (s == null || s.trim().isEmpty()) ? fallback : s.trim();
     }

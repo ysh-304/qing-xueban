@@ -151,6 +151,9 @@ export function FocusPage() {
           onToggleForceLock={() => void guard.toggleForceLock(() => setPinSetupOpen(true))}
           onRequestNotification={() => void guard.requestNotification()}
           onRequestUsageAccess={() => void guard.requestUsageAccess()}
+          onRequestBatteryUnrestricted={() => void guard.requestBatteryUnrestricted()}
+          onRequestAccessibilityGuard={() => void guard.requestAccessibilityGuard()}
+          onOpenAppDetails={() => void guard.openAppDetails()}
           onOpenMottoModal={() => setMottoModalOpen(true)}
           onOpenAllowedAppsModal={() => setAllowedAppsModalOpen(true)}
         />

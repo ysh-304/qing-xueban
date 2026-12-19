@@ -89,12 +89,27 @@
         <receiver
             android:name=".focus.FocusGuardAlarmReceiver"
             android:exported="false" />
+
+        <!-- 极速前台窗口守护无障碍服务（可选增强，仅读取前台包名，不读取任何页面内容） -->
+        <service
+            android:name=".focus.FocusAccessibilityService"
+            android:exported="false"
+            android:label="@string/accessibility_focus_guard_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/focus_accessibility_config" />
+        </service>
     </application>
 
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

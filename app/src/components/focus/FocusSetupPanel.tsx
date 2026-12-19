@@ -32,6 +32,9 @@ interface FocusSetupPanelProps {
   onToggleForceLock: () => void;
   onRequestNotification: () => void;
   onRequestUsageAccess: () => void;
+  onRequestBatteryUnrestricted: () => void;
+  onRequestAccessibilityGuard: () => void;
+  onOpenAppDetails: () => void;
   onOpenMottoModal: () => void;
   onOpenAllowedAppsModal: () => void;
 }
@@ -282,7 +285,7 @@ export function FocusSetupPanel(props: FocusSetupPanelProps) {
             </button>
           </div>
 
-          {allowedApps.length > 0 && Capacitor.isNativePlatform() && !perms.usageStatsGranted && (
+          {allowedApps.length > 0 && Capacitor.isNativePlatform() && !perms.usageStatsGranted && !perms.accessibilityGranted && (
             <button
               type="button"
               onClick={props.onRequestUsageAccess}
@@ -291,6 +294,51 @@ export function FocusSetupPanel(props: FocusSetupPanelProps) {
               需开启「应用使用情况权限」才能放行白名单应用，点此授权
             </button>
           )}
+
+          {Capacitor.isNativePlatform() &&
+            (strictMode || forceLock) &&
+            (!perms.batteryUnrestricted || (allowedApps.length > 0 && !perms.accessibilityGranted)) && (
+              <div className="space-y-2 rounded-xl border border-sky-200 bg-sky-50/90 p-2.5 dark:border-sky-900/70 dark:bg-sky-950/40">
+                {!perms.batteryUnrestricted && (
+                  <button
+                    type="button"
+                    onClick={props.onRequestBatteryUnrestricted}
+                    className="w-full rounded-lg bg-sky-600 px-3 py-2 text-left text-[11px] text-white transition hover:bg-sky-700"
+                  >
+                    <div className="font-bold">一键开启后台防冻结（省电无限制）</div>
+                    <div className="mt-0.5 text-[10px] text-sky-100">
+                      防止小米 / 华为 / OPPO / vivo 冻结后台导致退出白名单不锁屏
+                    </div>
+                  </button>
+                )}
+                {allowedApps.length > 0 && !perms.accessibilityGranted && (
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={props.onRequestAccessibilityGuard}
+                      className="w-full rounded-lg border border-violet-300 bg-white px-3 py-2 text-left text-[11px] text-violet-900 transition hover:bg-violet-50 dark:border-violet-800 dark:bg-slate-900 dark:text-violet-200"
+                    >
+                      <div className="font-bold">开启极速窗口守护（无障碍 · 推荐）</div>
+                      <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                        0.1 秒识别退出白名单并复锁，仅读包名、绝不读取屏幕文字与隐私
+                      </div>
+                    </button>
+                    {perms.isXiaomiDevice && (
+                      <div className="flex items-center justify-between gap-2 px-1 text-[10px] text-slate-600 dark:text-slate-300">
+                        <span>小米/红米如开关呈灰色，请先点右上角「允许受限制的设置」</span>
+                        <button
+                          type="button"
+                          onClick={props.onOpenAppDetails}
+                          className="shrink-0 font-semibold text-blue-700 underline dark:text-sky-400"
+                        >
+                          打开应用信息
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
         </div>
       </div>
     </section>

@@ -42,6 +42,99 @@ public class FocusGuardPlugin extends Plugin {
         ret.put("notificationGranted", FocusGuardSystemHelper.hasNotificationPermission(ctx));
         ret.put("overlayGranted", FocusGuardSystemHelper.hasOverlayPermission(ctx));
         ret.put("usageStatsGranted", FocusGuardSystemHelper.hasUsageStatsPermission(ctx));
+        ret.put("batteryUnrestricted", FocusGuardSystemHelper.isIgnoringBatteryOptimizations(ctx));
+        ret.put("accessibilityGranted", FocusGuardSystemHelper.isAccessibilityGuardEnabled(ctx));
+        ret.put("isXiaomiDevice", FocusGuardSystemHelper.isXiaomiDevice());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openBatteryOptimizationSettings(PluginCall call) {
+        Context ctx = getContext();
+        if (FocusGuardSystemHelper.isIgnoringBatteryOptimizations(ctx)) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        String pkg = ctx.getPackageName();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Intent direct = new Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + pkg)
+                );
+                startActivityForResult(call, direct, "onBatteryOptResult");
+                return;
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            Intent listIntent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            startActivityForResult(call, listIntent, "onBatteryOptResult");
+        } catch (Exception ignored) {
+            try {
+                Intent details = new Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + pkg)
+                );
+                startActivityForResult(call, details, "onBatteryOptResult");
+            } catch (Exception e) {
+                JSObject ret = new JSObject();
+                ret.put("granted", FocusGuardSystemHelper.isIgnoringBatteryOptimizations(ctx));
+                call.resolve(ret);
+            }
+        }
+    }
+
+    @ActivityCallback
+    private void onBatteryOptResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSObject ret = new JSObject();
+        ret.put("granted", FocusGuardSystemHelper.isIgnoringBatteryOptimizations(getContext()));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openAccessibilitySettings(PluginCall call) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            startActivityForResult(call, intent, "onAccessibilityResult");
+        } catch (Exception ignored) {
+            JSObject ret = new JSObject();
+            ret.put("granted", FocusGuardSystemHelper.isAccessibilityGuardEnabled(getContext()));
+            call.resolve(ret);
+        }
+    }
+
+    @ActivityCallback
+    private void onAccessibilityResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSObject ret = new JSObject();
+        ret.put("granted", FocusGuardSystemHelper.isAccessibilityGuardEnabled(getContext()));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openAppDetailsSettings(PluginCall call) {
+        try {
+            Intent details = new Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getContext().getPackageName())
+            );
+            startActivityForResult(call, details, "onAppDetailsResult");
+        } catch (Exception ignored) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            call.resolve(ret);
+        }
+    }
+
+    @ActivityCallback
+    private void onAppDetailsResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
         call.resolve(ret);
     }
 
