@@ -22,6 +22,22 @@ import androidx.core.content.ContextCompat;
 public final class FocusGuardSystemHelper {
     private static final long PAUSE_CONFIRM_MS = 1_500L;
 
+    public static final class ForegroundAppState {
+        public static final ForegroundAppState EMPTY = new ForegroundAppState("", "");
+
+        public final String packageName;
+        public final String className;
+
+        public ForegroundAppState(String packageName, String className) {
+            this.packageName = packageName == null ? "" : packageName;
+            this.className = className == null ? "" : className;
+        }
+
+        public boolean isEmpty() {
+            return packageName.isEmpty();
+        }
+    }
+
     private FocusGuardSystemHelper() {}
 
     public static boolean hasNotificationPermission(Context ctx) {
@@ -83,26 +99,29 @@ public final class FocusGuardSystemHelper {
     }
 
     /**
-     * 仅扫描 sinceWallMs 之后的新前台/后台事件，跳过自身包名与 systemui，
-     * 杜绝切去桌面时读到旧的「仍在轻学伴」历史事件造成永不锁机。
+     * 仅扫描 sinceWallMs 之后的新前台/后台事件，遇到自身包名回到前台时立即清零历史状态，
+     * 并按 Activity 类名匹配暂停事件，避免白名单应用内切页误判离开。
      */
-    public static String detectExternalForegroundPackage(
+    public static ForegroundAppState detectExternalForeground(
         Context ctx,
         long sinceWallMs,
         long nowWallMs,
-        String prevPkg
+        ForegroundAppState prevState
     ) {
+        ForegroundAppState fallback = prevState == null ? ForegroundAppState.EMPTY : prevState;
         try {
             UsageStatsManager usm = (UsageStatsManager) ctx.getSystemService(Context.USAGE_STATS_SERVICE);
-            if (usm == null) return prevPkg;
+            if (usm == null) return fallback;
 
-            long queryStart = Math.max(sinceWallMs, nowWallMs - 60_000L);
+            long safeSince = sinceWallMs > 0L ? sinceWallMs : (nowWallMs - 60_000L);
+            long queryStart = Math.max(safeSince, nowWallMs - 60_000L);
             UsageEvents events = usm.queryEvents(queryStart, nowWallMs);
-            if (events == null) return prevPkg;
+            if (events == null) return fallback;
 
             String selfPkg = ctx.getPackageName();
             UsageEvents.Event event = new UsageEvents.Event();
-            String activePkg = prevPkg == null ? "" : prevPkg;
+            String activePkg = fallback.packageName;
+            String activeClass = fallback.className;
             long activePausedAtMs = 0L;
             boolean sawRelevantEvent = false;
 
@@ -115,31 +134,51 @@ public final class FocusGuardSystemHelper {
 
             while (events.hasNextEvent()) {
                 events.getNextEvent(event);
-                if (event.getTimeStamp() <= sinceWallMs) continue;
+                if (event.getTimeStamp() < safeSince) continue;
                 String pkg = event.getPackageName();
-                if (pkg == null || pkg.isEmpty() || "com.android.systemui".equals(pkg) || selfPkg.equals(pkg)) {
+                if (pkg == null || pkg.isEmpty() || "com.android.systemui".equals(pkg)) {
                     continue;
                 }
                 int type = event.getEventType();
-                if (type == resumeType || type == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                boolean isResume = (type == resumeType || type == UsageEvents.Event.MOVE_TO_FOREGROUND);
+                boolean isPause = (type == pauseType || type == UsageEvents.Event.MOVE_TO_BACKGROUND);
+
+                if (selfPkg.equals(pkg)) {
+                    if (isResume) {
+                        activePkg = "";
+                        activeClass = "";
+                        activePausedAtMs = 0L;
+                        sawRelevantEvent = true;
+                    }
+                    continue;
+                }
+
+                String cls = event.getClassName() == null ? "" : event.getClassName();
+                if (isResume) {
                     activePkg = pkg;
+                    activeClass = cls;
                     activePausedAtMs = 0L;
                     sawRelevantEvent = true;
-                } else if ((type == pauseType || type == UsageEvents.Event.MOVE_TO_BACKGROUND) && pkg.equals(activePkg)) {
-                    activePausedAtMs = event.getTimeStamp();
-                    sawRelevantEvent = true;
+                } else if (isPause && pkg.equals(activePkg)) {
+                    if (activeClass.isEmpty() || cls.isEmpty() || cls.equals(activeClass)) {
+                        activePausedAtMs = event.getTimeStamp();
+                        sawRelevantEvent = true;
+                    }
                 }
             }
 
             if (!sawRelevantEvent) {
-                return prevPkg == null ? "" : prevPkg;
+                return fallback;
             }
             if (activePausedAtMs > 0L && nowWallMs - activePausedAtMs >= PAUSE_CONFIRM_MS) {
-                return "";
+                return ForegroundAppState.EMPTY;
             }
-            return activePkg;
+            if (activePkg.isEmpty()) {
+                return ForegroundAppState.EMPTY;
+            }
+            return new ForegroundAppState(activePkg, activeClass);
         } catch (Exception ignored) {
-            return prevPkg == null ? "" : prevPkg;
+            return fallback;
         }
     }
 

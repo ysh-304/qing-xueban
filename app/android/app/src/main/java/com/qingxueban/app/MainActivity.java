@@ -12,9 +12,14 @@ import com.qingxueban.app.widget.WidgetStorage;
 
 public class MainActivity extends BridgeActivity {
     private static volatile boolean sAppInForeground = false;
+    private static volatile long sLastForegroundedWallMs = 0L;
 
     public static boolean isAppInForeground() {
         return sAppInForeground;
+    }
+
+    public static long getLastForegroundedWallMs() {
+        return sLastForegroundedWallMs;
     }
 
     @Override
@@ -29,15 +34,18 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        long now = System.currentTimeMillis();
         sAppInForeground = true;
-        FocusGuardService.notifyAppVisibility(true);
+        sLastForegroundedWallMs = now;
+        FocusGuardService.notifyAppVisibility(true, now);
     }
 
     @Override
     public void onPause() {
         super.onPause();
+        long now = System.currentTimeMillis();
         sAppInForeground = false;
-        FocusGuardService.notifyAppVisibility(false);
+        FocusGuardService.notifyAppVisibility(false, now);
     }
 
     @Override

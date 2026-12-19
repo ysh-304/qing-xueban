@@ -142,14 +142,17 @@ public class FocusGuardPlugin extends Plugin {
         String pkg = call.getString("packageName", "");
         boolean ok = false;
         if (pkg != null && !pkg.trim().isEmpty()) {
+            String trimmed = pkg.trim();
             try {
-                Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(pkg.trim());
+                Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(trimmed);
                 if (launch != null) {
                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    FocusGuardService.prepareLaunchAllowedApp(trimmed);
                     getContext().startActivity(launch);
                     ok = true;
                 }
             } catch (Exception ignored) {
+                FocusGuardService.clearPendingAllowedApp();
             }
         }
         JSObject ret = new JSObject();

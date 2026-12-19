@@ -149,7 +149,8 @@ export function useFocusGuardControls() {
         toast(`网页预览模式无法直接拉起「${appName}」，请在安卓手机版使用`, 'info');
         return;
       }
-      if (!perms.usageStatsGranted) {
+      const latest = await refreshPermissions();
+      if (!latest.usageStatsGranted) {
         const ok = await requestUsageAccess();
         if (!ok) return;
       }
@@ -158,7 +159,7 @@ export function useFocusGuardControls() {
         toast(`未找到「${appName}」的启动入口`, 'warning');
       }
     },
-    [perms.usageStatsGranted, requestUsageAccess, toast],
+    [refreshPermissions, requestUsageAccess, toast],
   );
 
   return {

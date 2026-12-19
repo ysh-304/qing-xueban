@@ -28,6 +28,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
     private static final String TAG = "FocusGuardService";
     private static final long REPEAT_ALERT_INTERVAL_MS = 15_000L;
     private static final long OVERLAY_RETRY_INTERVAL_MS = 3_000L;
+    private static final long PENDING_ALLOWED_TTL_MS = 6_000L;
     private static final int REQ_ALARM_CHECK = 4201;
     private static final int REQ_ALARM_FINISH = 4202;
 
@@ -44,9 +45,32 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
     }
 
     public static void notifyAppVisibility(boolean foreground) {
+        notifyAppVisibility(foreground, System.currentTimeMillis());
+    }
+
+    public static void notifyAppVisibility(boolean foreground, long eventWallMs) {
         FocusGuardService inst = sInstance;
         if (inst == null || !inst.isRunning) return;
-        inst.handler.post(() -> inst.handleVisibilityChange(foreground));
+        inst.handler.post(() -> inst.handleVisibilityChange(foreground, eventWallMs));
+    }
+
+    /** 由软件内插件在 startActivity 前同步登记白名单启动意图，消除与 onPause 的竞态 */
+    public static void prepareLaunchAllowedApp(String packageName) {
+        FocusGuardService inst = sInstance;
+        if (inst == null || !inst.isRunning || inst.config == null) return;
+        String pkg = packageName == null ? "" : packageName.trim();
+        if (pkg.isEmpty() || !inst.config.allowedPackages.contains(pkg)) return;
+        synchronized (inst.pendingLock) {
+            inst.pendingAllowedPkg = pkg;
+            inst.pendingAllowedWallMs = System.currentTimeMillis();
+            inst.pendingAllowedUntilElapsedMs = SystemClock.elapsedRealtime() + PENDING_ALLOWED_TTL_MS;
+        }
+    }
+
+    public static void clearPendingAllowedApp() {
+        FocusGuardService inst = sInstance;
+        if (inst == null) return;
+        inst.clearPendingState();
     }
 
     public static void pauseActive() {
@@ -85,12 +109,18 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
     private FocusLockOverlayController overlayController;
     private PowerManager.WakeLock wakeLock;
 
+    private final Object pendingLock = new Object();
+    private String pendingAllowedPkg = "";
+    private long pendingAllowedWallMs = 0L;
+    private long pendingAllowedUntilElapsedMs = 0L;
+
     private FocusGuardConfig config;
     private boolean isRunning = false;
     private boolean inForeground = true;
+    private long lastForegroundedWallMs = 0L;
     private long leftElapsedAtMs = 0L;
-    private long backgroundedAtWallMs = 0L;
-    private String lastExternalPkg = "";
+    private long leaveWindowStartWallMs = 0L;
+    private FocusGuardSystemHelper.ForegroundAppState lastExternalState = FocusGuardSystemHelper.ForegroundAppState.EMPTY;
     private boolean inAllowedApp = false;
     private boolean alertedThisLeave = false;
     private long lastAlertElapsedMs = 0L;
@@ -163,13 +193,16 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
     private void activateConfig(FocusGuardConfig next, boolean freshStart) {
         this.config = next;
         this.isRunning = true;
+        long mainFgAt = MainActivity.getLastForegroundedWallMs();
+        this.lastForegroundedWallMs = mainFgAt > 0L ? mainFgAt : System.currentTimeMillis();
         this.leftElapsedAtMs = 0L;
-        this.backgroundedAtWallMs = 0L;
-        this.lastExternalPkg = "";
+        this.leaveWindowStartWallMs = 0L;
+        this.lastExternalState = FocusGuardSystemHelper.ForegroundAppState.EMPTY;
         this.inAllowedApp = false;
         this.alertedThisLeave = false;
         this.lastAlertElapsedMs = 0L;
         this.lastOverlayTryElapsedMs = 0L;
+        clearPendingState();
 
         // 绝不硬编码 inForeground = true，彻底修复快速切后台竞态
         this.inForeground = MainActivity.isAppInForeground();
@@ -182,17 +215,19 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         scheduleFinishAlarmIfNeeded();
 
         if (!inForeground && !config.isPaused && FocusGuardSystemHelper.isScreenInteractive(this)) {
-            beginBackgroundGraceTimer();
+            beginBackgroundGraceTimer(System.currentTimeMillis());
         }
 
         handler.removeCallbacks(tickRunnable);
         handler.postDelayed(tickRunnable, 1000L);
     }
 
-    private void handleVisibilityChange(boolean foreground) {
+    private void handleVisibilityChange(boolean foreground, long eventWallMs) {
         if (!isRunning || config == null) return;
         this.inForeground = foreground;
         if (foreground) {
+            lastForegroundedWallMs = eventWallMs > 0L ? eventWallMs : System.currentTimeMillis();
+            clearPendingState();
             cancelCheckAlarm();
             releaseWakeLock();
             if (leftElapsedAtMs > 0L && alertedThisLeave) {
@@ -201,19 +236,59 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
             }
             resetLeaveState();
             inAllowedApp = false;
-            lastExternalPkg = "";
+            lastExternalState = FocusGuardSystemHelper.ForegroundAppState.EMPTY;
             overlayController.hide();
             notifManager.cancelAlert();
             notifManager.updateOngoingIfChanged(config, buildStatusText(false));
         } else if (!config.isPaused && FocusGuardSystemHelper.isScreenInteractive(this)) {
-            beginBackgroundGraceTimer();
+            String pendingPkg;
+            long pendingWall;
+            long pendingUntil;
+            synchronized (pendingLock) {
+                pendingPkg = pendingAllowedPkg;
+                pendingWall = pendingAllowedWallMs;
+                pendingUntil = pendingAllowedUntilElapsedMs;
+                pendingAllowedPkg = "";
+                pendingAllowedWallMs = 0L;
+                pendingAllowedUntilElapsedMs = 0L;
+            }
+            if (!pendingPkg.isEmpty()
+                && SystemClock.elapsedRealtime() <= pendingUntil
+                && config.allowedPackages.contains(pendingPkg)
+                && FocusGuardSystemHelper.hasUsageStatsPermission(this)) {
+                enterAllowedAppFromLaunch(pendingPkg, pendingWall);
+            } else {
+                beginBackgroundGraceTimer(eventWallMs);
+            }
         }
     }
 
-    private void beginBackgroundGraceTimer() {
+    private void enterAllowedAppFromLaunch(String packageName, long launchWallMs) {
+        lastExternalState = new FocusGuardSystemHelper.ForegroundAppState(packageName, "");
+        // 绝不回拨早于 launchWallMs，避免 UsageEvents 延迟时旧的 selfPkg 事件清空放行状态
+        leaveWindowStartWallMs = launchWallMs > 0L ? launchWallMs : System.currentTimeMillis();
+        inAllowedApp = true;
+        resetLeaveState();
+        cancelCheckAlarm();
+        acquireWakeLock();
+        overlayController.hide();
+        notifManager.cancelAlert();
+        notifManager.updateOngoingIfChanged(config, buildStatusText(true));
+    }
+
+    private void clearPendingState() {
+        synchronized (pendingLock) {
+            pendingAllowedPkg = "";
+            pendingAllowedWallMs = 0L;
+            pendingAllowedUntilElapsedMs = 0L;
+        }
+    }
+
+    private void beginBackgroundGraceTimer(long eventWallMs) {
+        long bgWall = eventWallMs > 0L ? eventWallMs : System.currentTimeMillis();
         leftElapsedAtMs = SystemClock.elapsedRealtime();
-        backgroundedAtWallMs = System.currentTimeMillis();
-        lastExternalPkg = "";
+        leaveWindowStartWallMs = Math.max(lastForegroundedWallMs, bgWall - 1_500L);
+        lastExternalState = FocusGuardSystemHelper.ForegroundAppState.EMPTY;
         inAllowedApp = false;
         alertedThisLeave = false;
         lastAlertElapsedMs = 0L;
@@ -243,7 +318,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         scheduleFinishAlarmIfNeeded();
         notifManager.updateOngoingIfChanged(config, buildStatusText(false));
         if (!inForeground && FocusGuardSystemHelper.isScreenInteractive(this)) {
-            beginBackgroundGraceTimer();
+            beginBackgroundGraceTimer(System.currentTimeMillis());
         }
     }
 
@@ -299,7 +374,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         }
 
         if (leftElapsedAtMs == 0L) {
-            beginBackgroundGraceTimer();
+            beginBackgroundGraceTimer(nowWall);
             return;
         }
 
@@ -339,18 +414,18 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         if (config.allowedPackages.isEmpty() || !FocusGuardSystemHelper.hasUsageStatsPermission(this)) {
             return false;
         }
-        String externalPkg = FocusGuardSystemHelper.detectExternalForegroundPackage(
+        lastExternalState = FocusGuardSystemHelper.detectExternalForeground(
             this,
-            backgroundedAtWallMs,
+            leaveWindowStartWallMs,
             nowWall,
-            lastExternalPkg
+            lastExternalState
         );
-        lastExternalPkg = externalPkg;
 
-        if (!externalPkg.isEmpty() && config.allowedPackages.contains(externalPkg)) {
+        if (!lastExternalState.isEmpty() && config.allowedPackages.contains(lastExternalState.packageName)) {
             inAllowedApp = true;
             resetLeaveState();
             cancelCheckAlarm();
+            acquireWakeLock();
             overlayController.hide();
             notifManager.cancelAlert();
             notifManager.updateOngoingIfChanged(config, buildStatusText(true));
@@ -360,9 +435,10 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         if (inAllowedApp) {
             inAllowedApp = false;
             leftElapsedAtMs = nowElapsed;
-            backgroundedAtWallMs = nowWall;
+            leaveWindowStartWallMs = nowWall;
             alertedThisLeave = false;
             lastAlertElapsedMs = 0L;
+            lastOverlayTryElapsedMs = 0L;
             notifManager.updateOngoingIfChanged(config, buildStatusText(false));
             scheduleCheckAlarm(Math.max(5, config.leaveGraceSec) * 1000L + 150L);
             return true;
@@ -492,6 +568,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
 
     private void stopGuardCleanly() {
         isRunning = false;
+        clearPendingState();
         handler.removeCallbacks(tickRunnable);
         cancelCheckAlarm();
         cancelFinishAlarm();
@@ -548,16 +625,12 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
                 return;
             }
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            lastExternalPkg = packageName;
-            backgroundedAtWallMs = System.currentTimeMillis();
-            inAllowedApp = true;
-            resetLeaveState();
-            cancelCheckAlarm();
-            overlayController.hide();
-            notifManager.cancelAlert();
-            notifManager.updateOngoingIfChanged(config, buildStatusText(true));
+            enterAllowedAppFromLaunch(packageName, System.currentTimeMillis());
             startActivity(launch);
         } catch (Throwable ignored) {
+            inAllowedApp = false;
+            lastExternalState = FocusGuardSystemHelper.ForegroundAppState.EMPTY;
+            beginBackgroundGraceTimer(System.currentTimeMillis());
             Toast.makeText(this, "暂时无法打开该应用", Toast.LENGTH_SHORT).show();
         }
     }
@@ -566,6 +639,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
     public void onDestroy() {
         super.onDestroy();
         isRunning = false;
+        clearPendingState();
         if (sInstance == this) sInstance = null;
         handler.removeCallbacks(tickRunnable);
         cancelCheckAlarm();
