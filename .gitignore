@@ -22,6 +22,9 @@ keystore.properties
 安装包/*.apk
 *.apk
 
+# 仅限本机使用的打包与发布脚本
+*.ps1
+
 # 系统文件
 .DS_Store
 Thumbs.db
