@@ -1,4 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   Database,
   Download,
@@ -6,6 +7,7 @@ import {
   Flame,
   HardDrive,
   LayoutTemplate,
+  LockKeyhole,
   Moon,
   ShieldCheck,
   Sparkles,
@@ -20,6 +22,12 @@ import { useAppData } from '../context/AppDataContext';
 import { ModalShell } from '../components/ModalShell';
 import { SubjectManagerModal } from '../components/SubjectManagerModal';
 import { AutoUpdateCard } from '../components/AutoUpdateCard';
+import { PinLockModal } from '../components/PinLockModal';
+import {
+  checkFocusGuardPermissions,
+  openFocusOverlaySettings,
+  requestFocusNotificationPermission,
+} from '../utils/focusGuard';
 import { APP_VERSION } from '../constants/version';
 import type { RemoteReleaseInfo } from '../utils/updater';
 import { exportBackupJson, exportSessionsCsv, importBackupJson } from '../utils/exportImport';
@@ -60,6 +68,12 @@ export function ProfilePage({
   } = useAppData();
 
   const [subjectModalOpen, setSubjectModalOpen] = useState(false);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [guardPerms, setGuardPerms] = useState({ notificationGranted: false, overlayGranted: false });
+
+  useEffect(() => {
+    void checkFocusGuardPermissions().then(setGuardPerms);
+  }, []);
 
   const [tplModalOpen, setTplModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -307,6 +321,80 @@ export function ProfilePage({
             </button>
           </div>
         ))}
+
+        {/* 强制锁手机密码与权限管理 */}
+        <div className="space-y-2.5 border-t border-slate-100 pt-3 dark:border-slate-800">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+            <LockKeyhole className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+            <span>强制锁手机解锁方式（禁用指纹/面容）</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => void updateSettings({ focusLockPinMode: 'custom' })}
+              className={`rounded-xl border py-2 text-xs font-semibold transition ${
+                (settings.focusLockPinMode ?? 'custom') === 'custom'
+                  ? 'border-violet-600 bg-violet-50 text-violet-800 dark:border-violet-500 dark:bg-violet-950/50 dark:text-violet-200'
+                  : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+              }`}
+            >
+              自定义数字密码
+            </button>
+            <button
+              type="button"
+              onClick={() => void updateSettings({ focusLockPinMode: 'random' })}
+              className={`rounded-xl border py-2 text-xs font-semibold transition ${
+                settings.focusLockPinMode === 'random'
+                  ? 'border-violet-600 bg-violet-50 text-violet-800 dark:border-violet-500 dark:bg-violet-950/50 dark:text-violet-200'
+                  : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+              }`}
+            >
+              每次随机 6 位口令
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPinModalOpen(true)}
+            className="w-full rounded-xl bg-violet-600 py-2 text-xs font-semibold text-white hover:bg-violet-700"
+          >
+            {settings.focusLockPin ? '修改专注锁屏密码（已设置）' : '设置 4~6 位专注锁屏密码'}
+          </button>
+
+          {Capacitor.isNativePlatform() && (
+            <div className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await requestFocusNotificationPermission();
+                  setGuardPerms((p) => ({ ...p, notificationGranted: ok }));
+                  toast(ok ? '已开启通知提醒权限' : '请在系统设置允许通知', ok ? 'success' : 'warning');
+                }}
+                className={`rounded-xl border px-2.5 py-2 font-medium ${
+                  guardPerms.notificationGranted
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'
+                }`}
+              >
+                {guardPerms.notificationGranted ? '✓ 通知预警已开启' : '开启通知预警权限'}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await openFocusOverlaySettings();
+                  setGuardPerms((p) => ({ ...p, overlayGranted: ok }));
+                  toast(ok ? '已开启悬浮窗锁屏权限' : '未开启悬浮窗权限', ok ? 'success' : 'warning');
+                }}
+                className={`rounded-xl border px-2.5 py-2 font-medium ${
+                  guardPerms.overlayGranted
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'
+                }`}
+              >
+                {guardPerms.overlayGranted ? '✓ 强制锁屏已授权' : '开启悬浮窗锁屏权限'}
+              </button>
+            </div>
+          )}
+        </div>
       </section>
 
       {/* 科目与模板管理 */}
@@ -482,6 +570,17 @@ export function ProfilePage({
       <SubjectManagerModal
         open={subjectModalOpen}
         onClose={() => setSubjectModalOpen(false)}
+      />
+
+      <PinLockModal
+        open={pinModalOpen}
+        mode="setup"
+        onClose={() => setPinModalOpen(false)}
+        onSuccess={async (pin) => {
+          await updateSettings({ focusLockPin: pin, focusLockPinMode: 'custom' });
+          setPinModalOpen(false);
+          toast('专注锁屏密码已更新', 'success');
+        }}
       />
 
       {/* 模板库管理弹窗 */}

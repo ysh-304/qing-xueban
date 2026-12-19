@@ -9,6 +9,7 @@ import {
 import type { DailySummary, ExamCountdown, FocusSession, StudyTask, Subject } from '../types/models';
 import { buildWidgetSnapshot } from './widgetBridge';
 import { buildApkCandidateUrls, compareVersions } from './updater';
+import { generateRandomPin, validateCustomPin, verifyLockPin } from './focusGuard';
 
 describe('computeFocusTiming 时间戳防漂移计算', () => {
   it('模拟锁屏跨后台 2 分钟，精确还原经过秒数与剩余秒数', () => {
@@ -224,5 +225,22 @@ describe('应用内自动更新工具函数', () => {
     expect(list.length).toBeGreaterThanOrEqual(3);
     expect(list[list.length - 1]).toBe(raw);
     expect(list.some((u) => u.includes('ghfast.top'))).toBe(true);
+  });
+});
+
+describe('强制专注纯数字密码锁校验', () => {
+  it('校验 4~6 位纯数字密码格式', () => {
+    expect(validateCustomPin('1234').ok).toBe(true);
+    expect(validateCustomPin('654321').ok).toBe(true);
+    expect(validateCustomPin('123').ok).toBe(false);
+    expect(validateCustomPin('12ab').ok).toBe(false);
+    expect(validateCustomPin('1234567').ok).toBe(false);
+  });
+
+  it('生成 6 位纯数字随机口令并精确比对', () => {
+    const pin = generateRandomPin(6);
+    expect(pin).toMatch(/^\d{6}$/);
+    expect(verifyLockPin(pin, pin)).toBe(true);
+    expect(verifyLockPin('000000', pin === '000000' ? '111111' : pin)).toBe(false);
   });
 });

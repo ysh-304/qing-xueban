@@ -155,6 +155,9 @@ export interface AppSettings {
   pomodoroLongBreakMin: number;
   dailyGoalMin: number;
   strictModeDefault: boolean;
+  forceLockDefault?: boolean;
+  focusLockPinMode?: 'custom' | 'random';
+  focusLockPin?: string;
   leaveGraceSec: number;
   soundEnabled: boolean;
   vibrateEnabled: boolean;
@@ -184,6 +187,9 @@ export interface ActiveFocusState {
   pausedTotalMs: number;
   pauseStartedAt: number | null;
   strictMode: boolean;
+  forceLock?: boolean;
+  activeLockPin?: string;
+  activeLockPinMode?: 'custom' | 'random';
   leaveGraceSec: number;
   distractionCount: number;
   distractionTotalMs: number;

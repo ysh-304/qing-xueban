@@ -1,0 +1,222 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/focus_lock_bg"
+    android:clickable="true"
+    android:focusable="true"
+    android:focusableInTouchMode="true"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:paddingLeft="28dp"
+    android:paddingTop="48dp"
+    android:paddingRight="28dp"
+    android:paddingBottom="36dp">
+
+    <!-- 主锁屏状态视图 -->
+    <LinearLayout
+        android:id="@+id/lock_main_panel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_horizontal"
+        android:orientation="vertical">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="#26FFFFFF"
+            android:paddingLeft="14dp"
+            android:paddingTop="6dp"
+            android:paddingRight="14dp"
+            android:paddingBottom="6dp"
+            android:text="轻学伴 · 强制专注锁机"
+            android:textColor="#BAE6FD"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:gravity="center"
+            android:text="专注期间已锁定手机"
+            android:textColor="#FFFFFF"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/lock_task_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="2"
+            android:text="正在专注学习"
+            android:textColor="#CBD5E1"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/lock_countdown_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="28dp"
+            android:gravity="center"
+            android:text="25:00"
+            android:textColor="#FFFFFF"
+            android:textSize="54sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center"
+            android:text="仅支持纯数字密码解锁 · 禁用指纹与面容\n倒计时结束将自动解锁"
+            android:textColor="#94A3B8"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/lock_btn_back_app"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginTop="36dp"
+            android:background="@drawable/focus_lock_primary_btn"
+            android:gravity="center"
+            android:text="返回轻学伴继续学"
+            android:textColor="#FFFFFF"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/lock_btn_open_pin"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/focus_lock_secondary_btn"
+            android:gravity="center"
+            android:text="输入密码提前解除锁机"
+            android:textColor="#E2E8F0"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- 纯数字密码键盘解锁面板（零生物识别） -->
+    <LinearLayout
+        android:id="@+id/lock_pin_panel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:text="纯数字密码解锁"
+            android:textColor="#FFFFFF"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/lock_pin_hint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:text="请输入预设的 4~6 位专注锁屏密码（不支持指纹/面容）"
+            android:textColor="#BAE6FD"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/lock_pin_display"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginTop="18dp"
+            android:background="#26FFFFFF"
+            android:gravity="center"
+            android:letterSpacing="0.35"
+            android:text=""
+            android:textColor="#FFFFFF"
+            android:textSize="26sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/lock_pin_error"
+            android:layout_width="match_parent"
+            android:layout_height="22dp"
+            android:layout_marginTop="6dp"
+            android:gravity="center"
+            android:text=""
+            android:textColor="#FCA5A5"
+            android:textSize="12sp" />
+
+        <!-- 3x4 原生大按钮数字键盘 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+            <TextView android:id="@+id/pin_key_1" android:layout_width="0dp" android:layout_height="56dp" android:layout_margin="5dp" android:layout_weight="1" android:background="@drawable/focus_lock_key_bg" android:gravity="center" android:text="1" android:textColor="#FFFFFF" android:textSize="22sp" android:textStyle="bold" />
+            <TextView android:id="@+id/pin_key_2" android:layout_width="0dp" android:layout_height="56dp" android:layout_margin="5dp" android:layout_weight="1" android:background="@drawable/focus_lock_key_bg" android:gravity="center" android:text="2" android:textColor="#FFFFFF" android:textSize="22sp" android:textStyle="bold" />
+            <TextView android:id="@+id/pin_key_3" android:layout_width="0dp" android:layout_height="56dp" android:layout_margin="5dp" android:layout_weight="1" android:background="@drawable/focus_lock_key_bg" android:gravity="center" android:text="3" android:textColor="#FFFFFF" android:textSize="22sp" android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+            <TextView android:id="@+id/pin_key_4" android:layout_width="0dp" android:layout_height="56dp" android:layout_margin="5dp" android:layout_weight="1" android:background="@drawable/focus_lock_key_bg" android:gravity="center" android:text="4" android:textColor="#FFFFFF" android:textSize="22sp" android:textStyle="bold" />
+            <TextView android:id="@+id/pin_key_5" android:layout_width="0dp" android:layout_height="56dp" android:layout_margin="5dp" android:layout_weight="1" android:background="@drawable/focus_lock_key_bg" android:gravity="center" android:text="5" android:textColor="#FFFFFF" android:textSize="22sp" android:textStyle="bold" />
+            <TextView android:id="@+id/pin_key_6" android:layout_width="0dp" android:layout_height="56dp" android:layout_margin="5dp" android:layout_weight="1" android:background="@drawable/focus_lock_key_bg" android:gravity="center" android:text="6" android:textColor="#FFFFFF" android:textSize="22sp" android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+            <TextView android:id="@+id/pin_key_7" android:layout_width="0dp" android:layout_height="56dp" android:layout_margin="5dp" android:layout_weight="1" android:background="@drawable/focus_lock_key_bg" android:gravity="center" android:text="7" android:textColor="#FFFFFF" android:textSize="22sp" android:textStyle="bold" />
+            <TextView android:id="@+id/pin_key_8" android:layout_width="0dp" android:layout_height="56dp" android:layout_margin="5dp" android:layout_weight="1" android:background="@drawable/focus_lock_key_bg" android:gravity="center" android:text="8" android:textColor="#FFFFFF" android:textSize="22sp" android:textStyle="bold" />
+            <TextView android:id="@+id/pin_key_9" android:layout_width="0dp" android:layout_height="56dp" android:layout_margin="5dp" android:layout_weight="1" android:background="@drawable/focus_lock_key_bg" android:gravity="center" android:text="9" android:textColor="#FFFFFF" android:textSize="22sp" android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+            <TextView android:id="@+id/pin_key_clear" android:layout_width="0dp" android:layout_height="56dp" android:layout_margin="5dp" android:layout_weight="1" android:background="@drawable/focus_lock_secondary_btn" android:gravity="center" android:text="清空" android:textColor="#E2E8F0" android:textSize="15sp" />
+            <TextView android:id="@+id/pin_key_0" android:layout_width="0dp" android:layout_height="56dp" android:layout_margin="5dp" android:layout_weight="1" android:background="@drawable/focus_lock_key_bg" android:gravity="center" android:text="0" android:textColor="#FFFFFF" android:textSize="22sp" android:textStyle="bold" />
+            <TextView android:id="@+id/pin_key_del" android:layout_width="0dp" android:layout_height="56dp" android:layout_margin="5dp" android:layout_weight="1" android:background="@drawable/focus_lock_secondary_btn" android:gravity="center" android:text="退格" android:textColor="#E2E8F0" android:textSize="15sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:orientation="horizontal">
+            <TextView
+                android:id="@+id/lock_pin_cancel"
+                android:layout_width="0dp"
+                android:layout_height="46dp"
+                android:layout_marginRight="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/focus_lock_secondary_btn"
+                android:gravity="center"
+                android:text="返回继续学"
+                android:textColor="#E2E8F0"
+                android:textSize="14sp" />
+            <TextView
+                android:id="@+id/lock_pin_confirm"
+                android:layout_width="0dp"
+                android:layout_height="46dp"
+                android:layout_marginLeft="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/focus_lock_primary_btn"
+                android:gravity="center"
+                android:text="确认解锁"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

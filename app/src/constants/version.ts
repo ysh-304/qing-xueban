@@ -1,5 +1,5 @@
-export const APP_VERSION = '1.3.0';
-export const APP_VERSION_CODE = 4;
+export const APP_VERSION = '1.4.0';
+export const APP_VERSION_CODE = 5;
 export const GITHUB_OWNER = 'ysh-304';
 export const GITHUB_REPO = 'qing-xueban';
 export const GITHUB_REPO_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}`;

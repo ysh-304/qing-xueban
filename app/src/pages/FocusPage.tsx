@@ -1,10 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
+  BellRing,
   CheckCircle2,
   CloudRain,
   Coffee,
   Headphones,
   Library,
+  LockKeyhole,
   Pause,
   Play,
   ShieldAlert,
@@ -18,6 +21,12 @@ import { useAppData } from '../context/AppDataContext';
 import { useFocus } from '../context/FocusContext';
 import { SubjectIcon } from '../components/SubjectIcon';
 import { SubjectPicker } from '../components/SubjectPicker';
+import { PinLockModal } from '../components/PinLockModal';
+import {
+  checkFocusGuardPermissions,
+  openFocusOverlaySettings,
+  requestFocusNotificationPermission,
+} from '../utils/focusGuard';
 import { computeFocusTiming, formatTimerSeconds, getLocalDateKey, getModeLabel } from '../utils/dateAndStats';
 import type { FocusMode, WhiteNoiseType } from '../types/models';
 
@@ -38,7 +47,7 @@ const NOISE_OPTIONS: Array<{ key: WhiteNoiseType; label: string; icon: typeof Vo
 const COUNTDOWN_PRESETS = [15, 30, 45, 60, 90, 120];
 
 export function FocusPage() {
-  const { subjectMap, tasks, settings } = useAppData();
+  const { subjectMap, tasks, settings, updateSettings, toast } = useAppData();
   const {
     active,
     nowMs,
@@ -59,6 +68,18 @@ export function FocusPage() {
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('other');
   const [customTitle, setCustomTitle] = useState<string>('');
   const [strictMode, setStrictMode] = useState<boolean>(settings.strictModeDefault);
+  const [forceLock, setForceLock] = useState<boolean>(Boolean(settings.forceLockDefault));
+  const [notifGranted, setNotifGranted] = useState<boolean>(true);
+  const [overlayGranted, setOverlayGranted] = useState<boolean>(false);
+  const [pinSetupOpen, setPinSetupOpen] = useState<boolean>(false);
+  const [pendingAction, setPendingAction] = useState<'pause' | 'finish' | 'abandon' | null>(null);
+
+  useEffect(() => {
+    void checkFocusGuardPermissions().then((p) => {
+      setNotifGranted(p.notificationGranted);
+      setOverlayGranted(p.overlayGranted);
+    });
+  }, []);
 
   const todayTasks = useMemo(
     () => tasks.filter((t) => t.dateKey === getLocalDateKey() && !t.completed),
@@ -90,14 +111,69 @@ export function FocusPage() {
 
   const handleStart = () => {
     const linked = todayTasks.find((t) => t.id === selectedTaskId);
+    if (forceLock && selectedMode === 'stopwatch') {
+      toast('为防止无限锁机，请切换到番茄钟 / 倒计时 / 5分起步后再开强制锁手机', 'warning');
+      return;
+    }
+    if (forceLock && (settings.focusLockPinMode ?? 'custom') === 'custom' && !settings.focusLockPin) {
+      toast('请先设置 4~6 位纯数字解锁密码', 'warning');
+      setPinSetupOpen(true);
+      return;
+    }
     startFocus({
       mode: selectedMode,
       targetDurationSec: previewTargetSec,
       taskId: linked?.id,
       taskTitle: linked?.title || customTitle.trim() || (selectedMode === 'micro5' ? '5 分钟微起步' : '自由专注'),
       subjectId: linked?.subjectId || selectedSubjectId || 'other',
-      strictMode,
+      strictMode: strictMode || forceLock,
+      forceLock: forceLock && selectedMode !== 'stopwatch',
     });
+  };
+
+  const handleToggleForceLock = async () => {
+    if (forceLock) {
+      setForceLock(false);
+      return;
+    }
+    if (selectedMode === 'stopwatch') {
+      toast('正计时无结束时间，请切换到番茄钟/倒计时再开启强制锁机', 'warning');
+      return;
+    }
+    if (Capacitor.isNativePlatform()) {
+      const perms = await checkFocusGuardPermissions();
+      setNotifGranted(perms.notificationGranted);
+      setOverlayGranted(perms.overlayGranted);
+      if (!perms.overlayGranted) {
+        const granted = await openFocusOverlaySettings();
+        setOverlayGranted(granted);
+        if (!granted) {
+          toast('需开启「显示在其他应用上层」权限才能弹出全局锁屏遮罩', 'warning');
+          return;
+        }
+      }
+      if (!perms.notificationGranted) {
+        const n = await requestFocusNotificationPermission();
+        setNotifGranted(n);
+      }
+    }
+    if ((settings.focusLockPinMode ?? 'custom') === 'custom' && !settings.focusLockPin) {
+      setPinSetupOpen(true);
+      return;
+    }
+    setStrictMode(true);
+    setForceLock(true);
+    toast('已开启强制锁手机（仅支持纯数字密码解锁，禁用指纹/面容）', 'success');
+  };
+
+  const guardAction = (action: 'pause' | 'finish' | 'abandon') => {
+    if (active?.forceLock && active.phase === 'focus') {
+      setPendingAction(action);
+      return;
+    }
+    if (action === 'pause') togglePause();
+    else if (action === 'finish') finishNow();
+    else openAbandonModal();
   };
 
   return (
@@ -152,17 +228,21 @@ export function FocusPage() {
           {active?.strictMode && active.phase === 'focus' && (
             <span
               className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium ${
-                active.distractionCount > 0
-                  ? 'bg-orange-100 text-orange-700 dark:bg-orange-950/60 dark:text-orange-300'
-                  : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                active.forceLock
+                  ? 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300'
+                  : active.distractionCount > 0
+                    ? 'bg-orange-100 text-orange-700 dark:bg-orange-950/60 dark:text-orange-300'
+                    : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
               }`}
             >
-              {active.distractionCount > 0 ? (
+              {active.forceLock ? (
+                <LockKeyhole className="h-3.5 w-3.5" />
+              ) : active.distractionCount > 0 ? (
                 <ShieldAlert className="h-3.5 w-3.5" />
               ) : (
                 <ShieldCheck className="h-3.5 w-3.5" />
               )}
-              分心 {active.distractionCount}
+              {active.forceLock ? `密码锁机 · 分心 ${active.distractionCount}` : `分心 ${active.distractionCount}`}
             </span>
           )}
         </div>
@@ -233,23 +313,23 @@ export function FocusPage() {
             <>
               <button
                 type="button"
-                onClick={openAbandonModal}
+                onClick={() => guardAction('abandon')}
                 className="flex h-12 w-12 items-center justify-center rounded-2xl border border-slate-200 bg-slate-50 text-slate-500 transition hover:text-orange-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400"
-                title="放弃本次"
+                title={active.forceLock ? '需输入密码放弃本次' : '放弃本次'}
               >
                 <Square className="h-4.5 w-4.5" />
               </button>
               <button
                 type="button"
-                onClick={togglePause}
+                onClick={() => guardAction('pause')}
                 className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-blue-700 py-3.5 text-sm font-bold text-white shadow-md transition hover:bg-blue-800 active:scale-[0.98]"
               >
                 {active.isRunning ? <Pause className="h-4.5 w-4.5" /> : <Play className="h-4.5 w-4.5 translate-x-0.5" />}
-                {active.isRunning ? '暂停' : '继续专注'}
+                {active.isRunning ? (active.forceLock ? '密码暂停' : '暂停') : '继续专注'}
               </button>
               <button
                 type="button"
-                onClick={finishNow}
+                onClick={() => guardAction('finish')}
                 className="flex h-12 items-center justify-center gap-1 rounded-2xl bg-emerald-600 px-3.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
                 title="提前结算本次专注"
               >
@@ -357,33 +437,107 @@ export function FocusPage() {
             </div>
           )}
 
-          {/* 严格专注模式开关 */}
-          <div className="flex items-center justify-between gap-3 rounded-2xl bg-slate-50 px-3.5 py-3 dark:bg-slate-800/70">
-            <div className="flex items-center gap-2.5">
-              <ShieldCheck className="h-5 w-5 text-blue-700 dark:text-sky-400" />
-              <div>
-                <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                  严格专注模式（防切屏分心）
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  切出软件超过 {settings.leaveGraceSec} 秒记 1 次分心并震动提醒
+          {/* 严格专注即时提醒 + 强制密码锁手机 */}
+          <div className="space-y-2.5 rounded-2xl bg-slate-50 p-3.5 dark:bg-slate-800/70">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <BellRing className="h-5 w-5 text-blue-700 dark:text-sky-400" />
+                <div>
+                  <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    严格专注（亮屏切出即时提醒）
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    超宽限立即弹横幅预警+响铃震动（每 15 秒催回；熄屏不误报）
+                  </div>
                 </div>
               </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setStrictMode((v) => !v)}
-              className={`relative h-6 w-11 shrink-0 rounded-full transition ${
-                strictMode ? 'bg-blue-700' : 'bg-slate-300 dark:bg-slate-600'
-              }`}
-              aria-label="切换严格专注模式"
-            >
-              <span
-                className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition ${
-                  strictMode ? 'left-5.5' : 'left-0.5'
+              <button
+                type="button"
+                onClick={async () => {
+                  const next = !strictMode;
+                  setStrictMode(next);
+                  if (!next) setForceLock(false);
+                  if (next && !notifGranted) {
+                    const g = await requestFocusNotificationPermission();
+                    setNotifGranted(g);
+                  }
+                }}
+                className={`relative h-6 w-11 shrink-0 rounded-full transition ${
+                  strictMode ? 'bg-blue-700' : 'bg-slate-300 dark:bg-slate-600'
                 }`}
-              />
-            </button>
+                aria-label="切换严格专注模式"
+              >
+                <span
+                  className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition ${
+                    strictMode ? 'left-5.5' : 'left-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {strictMode && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2.5 dark:border-slate-700">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">宽限：</span>
+                  {[5, 10, 20, 30].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => void updateSettings({ leaveGraceSec: sec })}
+                      className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                        settings.leaveGraceSec === sec
+                          ? 'bg-blue-700 text-white'
+                          : 'bg-white text-slate-600 dark:bg-slate-900 dark:text-slate-300'
+                      }`}
+                    >
+                      {sec}s
+                    </button>
+                  ))}
+                </div>
+                {!notifGranted && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const g = await requestFocusNotificationPermission();
+                      setNotifGranted(g);
+                      toast(g ? '已开启即时预警通知权限' : '请在系统设置中允许通知', g ? 'success' : 'warning');
+                    }}
+                    className="rounded-lg bg-amber-100 px-2.5 py-1 text-[11px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                  >
+                    点此开启通知提醒
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-3 border-t border-slate-200/70 pt-2.5 dark:border-slate-700">
+              <div className="flex items-center gap-2.5">
+                <LockKeyhole className="h-5 w-5 text-violet-700 dark:text-violet-400" />
+                <div>
+                  <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    强制锁手机（纯数字密码解锁）
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    禁指纹/面容，切出即全屏锁定；倒计时结束自动解锁
+                    {Capacitor.isNativePlatform() && !overlayGranted ? ' · 需悬浮窗权限' : ''}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleToggleForceLock()}
+                className={`relative h-6 w-11 shrink-0 rounded-full transition ${
+                  forceLock ? 'bg-violet-600' : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+                aria-label="切换强制锁手机"
+              >
+                <span
+                  className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition ${
+                    forceLock ? 'left-5.5' : 'left-0.5'
+                  }`}
+                />
+              </button>
+            </div>
           </div>
         </section>
       )}
@@ -438,6 +592,41 @@ export function FocusPage() {
           </div>
         )}
       </section>
+
+      <PinLockModal
+        open={pinSetupOpen}
+        mode="setup"
+        onClose={() => setPinSetupOpen(false)}
+        onSuccess={async (pin) => {
+          await updateSettings({ focusLockPin: pin, focusLockPinMode: 'custom' });
+          setPinSetupOpen(false);
+          setStrictMode(true);
+          setForceLock(true);
+          toast('锁屏密码已设置并开启强制锁手机', 'success');
+        }}
+      />
+
+      <PinLockModal
+        open={pendingAction !== null}
+        mode="verify"
+        expectedPin={active?.activeLockPin ?? ''}
+        pinMode={active?.activeLockPinMode ?? 'custom'}
+        actionLabel={
+          pendingAction === 'pause'
+            ? '暂停专注'
+            : pendingAction === 'finish'
+              ? '提前结算'
+              : '放弃专注'
+        }
+        onClose={() => setPendingAction(null)}
+        onSuccess={() => {
+          const act = pendingAction;
+          setPendingAction(null);
+          if (act === 'pause') togglePause();
+          else if (act === 'finish') finishNow();
+          else if (act === 'abandon') openAbandonModal();
+        }}
+      />
     </div>
   );
 }

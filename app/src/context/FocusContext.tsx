@@ -11,6 +11,14 @@ import type {
 import { generateId } from '../db/imageStore';
 import { triggerHaptic, whiteNoiseEngine } from '../audio/whiteNoise';
 import { computeFocusTiming, getLocalDateKey } from '../utils/dateAndStats';
+import {
+  consumeNativeGuardStats,
+  generateRandomPin,
+  pauseNativeFocusGuard,
+  resumeNativeFocusGuard,
+  startNativeFocusGuard,
+  stopNativeFocusGuard,
+} from '../utils/focusGuard';
 import { useAppData } from './AppDataContext';
 
 const ACTIVE_STORAGE_KEY = 'qxb_active_session';
@@ -22,6 +30,7 @@ interface StartFocusOptions {
   taskTitle: string;
   subjectId: string;
   strictMode?: boolean;
+  forceLock?: boolean;
   sourceMicroStep?: string;
 }
 
@@ -101,6 +110,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
   const activeRef = useRef<ActiveFocusState | null>(active);
   const lastEventAtRef = useRef<number>(0);
   const completedGuardRef = useRef<string | null>(null);
+  const webLeaveTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     activeRef.current = active;
@@ -148,6 +158,11 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     (current: ActiveFocusState, finishedAt: number) => {
       if (completedGuardRef.current === current.sessionId) return;
       completedGuardRef.current = current.sessionId;
+      if (webLeaveTimerRef.current !== null) {
+        window.clearTimeout(webLeaveTimerRef.current);
+        webLeaveTimerRef.current = null;
+      }
+      void stopNativeFocusGuard();
       whiteNoiseEngine.stop();
       whiteNoiseEngine.playChime(settings.soundEnabled);
       triggerHaptic(settings.vibrateEnabled, [120, 80, 120]);
@@ -229,18 +244,81 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         if (cur.lastLeftAppAt === null) {
           setActive((prev) => (prev ? { ...prev, lastLeftAppAt: now } : null));
         }
+        // Web 浏览器端实时定时响铃提醒（原生安卓端由 FocusGuardService 后台负责）
+        if (!Capacitor.isNativePlatform() && cur.strictMode) {
+          if (webLeaveTimerRef.current !== null) window.clearTimeout(webLeaveTimerRef.current);
+          const graceMs = Math.max(5, cur.leaveGraceSec) * 1000;
+          webLeaveTimerRef.current = window.setTimeout(() => {
+            const latest = activeRef.current;
+            if (!latest || !latest.isRunning || latest.phase !== 'focus' || !document.hidden) return;
+            whiteNoiseEngine.playChime(settings.soundEnabled);
+            triggerHaptic(settings.vibrateEnabled, [180, 90, 180]);
+            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+              try {
+                new Notification('轻学伴 · 分心预警', {
+                  body: `已离开「${latest.taskTitle}」超过 ${latest.leaveGraceSec} 秒，快回来吧！`,
+                });
+              } catch {}
+            }
+          }, graceMs);
+        }
       } else {
+        if (webLeaveTimerRef.current !== null) {
+          window.clearTimeout(webLeaveTimerRef.current);
+          webLeaveTimerRef.current = null;
+        }
         setNowMs(now);
         const timing = computeFocusTiming(cur, now);
         if (cur.targetDurationSec > 0 && timing.isTimeUp) {
           handleSessionCompleted(cur, now);
           return;
         }
+
+        // 原生安卓端同步 FocusGuardService 统计与密码提前解锁状态
+        if (Capacitor.isNativePlatform()) {
+          void consumeNativeGuardStats().then((stats) => {
+            if (!stats || stats.sessionId !== cur.sessionId) return;
+            if (stats.unlockedEarlyByPin) {
+              setActive((prev) =>
+                prev && prev.sessionId === cur.sessionId
+                  ? {
+                      ...prev,
+                      lastLeftAppAt: null,
+                      distractionCount: Math.max(prev.distractionCount, stats.distractionCount),
+                      distractionTotalMs: Math.max(prev.distractionTotalMs, stats.distractionTotalMs),
+                    }
+                  : prev,
+              );
+              setAbandonModalOpen(true);
+              toast('已通过数字密码提前解除锁机，请选择结束原因', 'info');
+              return;
+            }
+            if (stats.distractionCount > cur.distractionCount) {
+              const delta = stats.distractionCount - cur.distractionCount;
+              toast(`刚才离开专注已触发预警（累计 ${stats.distractionCount} 次分心）`, 'warning');
+              setActive((prev) =>
+                prev && prev.sessionId === cur.sessionId
+                  ? {
+                      ...prev,
+                      lastLeftAppAt: null,
+                      distractionCount: Math.max(prev.distractionCount, stats.distractionCount),
+                      distractionTotalMs: Math.max(prev.distractionTotalMs, stats.distractionTotalMs),
+                    }
+                  : prev,
+              );
+              void delta;
+              return;
+            }
+            setActive((prev) => (prev ? { ...prev, lastLeftAppAt: null } : null));
+          });
+          return;
+        }
+
         if (cur.lastLeftAppAt !== null) {
           const leftMs = Math.max(0, now - cur.lastLeftAppAt);
           const graceMs = Math.max(5, cur.leaveGraceSec) * 1000;
           if (cur.strictMode && leftMs >= graceMs) {
-            triggerHaptic(settings.vibrateEnabled, [80, 60, 80]);
+            triggerHaptic(settings.vibrateEnabled, [120, 70, 120]);
             toast(`离开专注 ${Math.round(leftMs / 1000)} 秒，已记录 1 次分心`, 'warning');
             setActive((prev) =>
               prev
@@ -274,19 +352,36 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     return () => {
       document.removeEventListener('visibilitychange', onDomVis);
       void capHandle?.remove();
+      if (webLeaveTimerRef.current !== null) {
+        window.clearTimeout(webLeaveTimerRef.current);
+      }
     };
-  }, [handleSessionCompleted, settings.vibrateEnabled, toast]);
+  }, [handleSessionCompleted, settings.soundEnabled, settings.vibrateEnabled, toast]);
 
   const startFocus = useCallback(
     (opts: StartFocusOptions) => {
       const now = Date.now();
       completedGuardRef.current = null;
+      const canForceLock = Boolean(opts.forceLock && opts.targetDurationSec > 0);
+      if (opts.forceLock && opts.targetDurationSec <= 0) {
+        toast('为防止无限锁机，强制锁手机仅支持有定时长的模式', 'warning');
+      }
+      const pinMode: 'custom' | 'random' = settings.focusLockPinMode ?? 'custom';
+      const activeLockPin = canForceLock
+        ? pinMode === 'random'
+          ? generateRandomPin(6)
+          : settings.focusLockPin || generateRandomPin(6)
+        : '';
+      const strictEnabled = Boolean(canForceLock || (opts.strictMode ?? settings.strictModeDefault));
+      const sessionId = generateId('ses');
+      const taskTitle = opts.taskTitle.trim() || '自由专注';
+
       const next: ActiveFocusState = {
-        sessionId: generateId('ses'),
+        sessionId,
         phase: 'focus',
         mode: opts.mode,
         taskId: opts.taskId,
-        taskTitle: opts.taskTitle.trim() || '自由专注',
+        taskTitle,
         subjectId: opts.subjectId || 'other',
         targetDurationSec: opts.targetDurationSec,
         startedAt: now,
@@ -294,7 +389,10 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         accumulatedMs: 0,
         pausedTotalMs: 0,
         pauseStartedAt: null,
-        strictMode: opts.strictMode ?? settings.strictModeDefault,
+        strictMode: strictEnabled,
+        forceLock: canForceLock,
+        activeLockPin: canForceLock ? activeLockPin : undefined,
+        activeLockPinMode: canForceLock ? pinMode : undefined,
         leaveGraceSec: settings.leaveGraceSec,
         distractionCount: 0,
         distractionTotalMs: 0,
@@ -306,12 +404,37 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       setNowMs(now);
       setActive(next);
       setActiveTab('focus');
+      if (strictEnabled || canForceLock) {
+        void startNativeFocusGuard({
+          sessionId,
+          taskTitle,
+          endAtMs: opts.targetDurationSec > 0 ? now + opts.targetDurationSec * 1000 : 0,
+          strictMode: strictEnabled,
+          forceLock: canForceLock,
+          leaveGraceSec: settings.leaveGraceSec,
+          lockPin: activeLockPin,
+          pinMode: pinMode === 'custom' && !settings.focusLockPin ? 'random' : pinMode,
+          soundEnabled: settings.soundEnabled,
+          vibrateEnabled: settings.vibrateEnabled,
+        });
+      }
       if (whiteNoise !== 'none') {
         whiteNoiseEngine.start(whiteNoise, whiteNoiseVolume);
       }
       triggerHaptic(settings.vibrateEnabled, 35);
     },
-    [settings.strictModeDefault, settings.leaveGraceSec, settings.vibrateEnabled, setActiveTab, whiteNoise, whiteNoiseVolume],
+    [
+      settings.strictModeDefault,
+      settings.leaveGraceSec,
+      settings.focusLockPinMode,
+      settings.focusLockPin,
+      settings.soundEnabled,
+      settings.vibrateEnabled,
+      setActiveTab,
+      toast,
+      whiteNoise,
+      whiteNoiseVolume,
+    ],
   );
 
   const startBreakAfterSession = useCallback(
@@ -351,6 +474,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     setActive((prev) => {
       if (!prev) return null;
       if (prev.isRunning) {
+        void pauseNativeFocusGuard();
         const extra = prev.segmentStartedAt ? Math.max(0, now - prev.segmentStartedAt) : 0;
         return {
           ...prev,
@@ -362,6 +486,11 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         };
       }
       const pausedExtra = prev.pauseStartedAt ? Math.max(0, now - prev.pauseStartedAt) : 0;
+      const remainMs =
+        prev.targetDurationSec > 0
+          ? Math.max(0, prev.targetDurationSec * 1000 - prev.accumulatedMs)
+          : 0;
+      void resumeNativeFocusGuard(remainMs > 0 ? now + remainMs : 0);
       return {
         ...prev,
         isRunning: true,
@@ -393,6 +522,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     async (reason: string) => {
       const cur = activeRef.current;
       setAbandonModalOpen(false);
+      void stopNativeFocusGuard();
       whiteNoiseEngine.stop();
       if (!cur) return;
       const now = Date.now();
