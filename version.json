@@ -1,0 +1,7 @@
+{
+    "version":  "1.7.0",
+    "publishedAt":  "2026-12-19",
+    "notes":  "1. 彻底攻克小米 HyperOS 等强冻结机型退出白名单后不锁屏难题：改用 setAlarmClock 硬件闹钟 + ForegroundService 直接唤醒，绕开 9 分钟限流与广播拦截\n2. 新增「极速窗口守护（无障碍 · 可选，零隐私读取）」与「后台防冻结（省电无限制）」一键引导，退出白名单 0.1 秒即识别复锁\n3. 关联放行 Gemini 宿主进程并在通知栏实时区分「白名单放行中（应用名）」与「已离开专注，即将锁机」",
+    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v1.7.0/QingXueBan-v1.7.0.apk",
+    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v1.7.0"
+}
