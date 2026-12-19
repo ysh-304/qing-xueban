@@ -26,7 +26,7 @@ import com.getcapacitor.annotation.PermissionCallback;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Capacitor 原生桥接插件：只做参数转发与权限弹窗，具体逻辑下沉至专责类 */
+/** Capacitor 原生桥接插件：统一收敛参数转发与系统权限跳转，精简重复样板代码 */
 @CapacitorPlugin(
     name = "FocusGuard",
     permissions = {
@@ -52,165 +52,113 @@ public class FocusGuardPlugin extends Plugin {
     public void openBatteryOptimizationSettings(PluginCall call) {
         Context ctx = getContext();
         if (FocusGuardSystemHelper.isIgnoringBatteryOptimizations(ctx)) {
-            JSObject ret = new JSObject();
-            ret.put("granted", true);
-            call.resolve(ret);
+            resolveBool(call, "granted", true);
             return;
         }
-        String pkg = ctx.getPackageName();
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                Intent direct = new Intent(
-                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                    Uri.parse("package:" + pkg)
-                );
-                startActivityForResult(call, direct, "onBatteryOptResult");
-                return;
-            }
-        } catch (Exception ignored) {
-        }
-        try {
-            Intent listIntent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
-            startActivityForResult(call, listIntent, "onBatteryOptResult");
-        } catch (Exception ignored) {
-            try {
-                Intent details = new Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:" + pkg)
-                );
-                startActivityForResult(call, details, "onBatteryOptResult");
-            } catch (Exception e) {
-                JSObject ret = new JSObject();
-                ret.put("granted", FocusGuardSystemHelper.isIgnoringBatteryOptimizations(ctx));
-                call.resolve(ret);
-            }
-        }
+        Uri pkgUri = packageUri(ctx);
+        startFirstAvailableSettings(
+            call,
+            "onBatteryOptResult",
+            "granted",
+            FocusGuardSystemHelper.isIgnoringBatteryOptimizations(ctx),
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                ? new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkgUri)
+                : null,
+            new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+            new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+        );
     }
 
     @ActivityCallback
     private void onBatteryOptResult(PluginCall call, ActivityResult result) {
-        if (call == null) return;
-        JSObject ret = new JSObject();
-        ret.put("granted", FocusGuardSystemHelper.isIgnoringBatteryOptimizations(getContext()));
-        call.resolve(ret);
+        if (call != null) resolveBool(call, "granted", FocusGuardSystemHelper.isIgnoringBatteryOptimizations(getContext()));
     }
 
     @PluginMethod
     public void openAccessibilitySettings(PluginCall call) {
-        try {
-            Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-            startActivityForResult(call, intent, "onAccessibilityResult");
-        } catch (Exception ignored) {
-            JSObject ret = new JSObject();
-            ret.put("granted", FocusGuardSystemHelper.isAccessibilityGuardEnabled(getContext()));
-            call.resolve(ret);
-        }
+        startFirstAvailableSettings(
+            call,
+            "onAccessibilityResult",
+            "granted",
+            FocusGuardSystemHelper.isAccessibilityGuardEnabled(getContext()),
+            new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        );
     }
 
     @ActivityCallback
     private void onAccessibilityResult(PluginCall call, ActivityResult result) {
-        if (call == null) return;
-        JSObject ret = new JSObject();
-        ret.put("granted", FocusGuardSystemHelper.isAccessibilityGuardEnabled(getContext()));
-        call.resolve(ret);
+        if (call != null) resolveBool(call, "granted", FocusGuardSystemHelper.isAccessibilityGuardEnabled(getContext()));
     }
 
     @PluginMethod
     public void openAppDetailsSettings(PluginCall call) {
-        try {
-            Intent details = new Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:" + getContext().getPackageName())
-            );
-            startActivityForResult(call, details, "onAppDetailsResult");
-        } catch (Exception ignored) {
-            JSObject ret = new JSObject();
-            ret.put("ok", false);
-            call.resolve(ret);
-        }
+        startFirstAvailableSettings(
+            call,
+            "onAppDetailsResult",
+            "ok",
+            false,
+            new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri(getContext()))
+        );
     }
 
     @ActivityCallback
     private void onAppDetailsResult(PluginCall call, ActivityResult result) {
-        if (call == null) return;
-        JSObject ret = new JSObject();
-        ret.put("ok", true);
-        call.resolve(ret);
+        if (call != null) resolveBool(call, "ok", true);
     }
 
     @PluginMethod
     public void requestNotificationPermission(PluginCall call) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (getPermissionState("notifications") == PermissionState.GRANTED) {
-                JSObject ret = new JSObject();
-                ret.put("granted", true);
-                call.resolve(ret);
+                resolveBool(call, "granted", true);
             } else {
                 requestPermissionForAlias("notifications", call, "onNotifPermResult");
             }
         } else {
-            JSObject ret = new JSObject();
-            ret.put("granted", NotificationManagerCompat.from(getContext()).areNotificationsEnabled());
-            call.resolve(ret);
+            resolveBool(call, "granted", NotificationManagerCompat.from(getContext()).areNotificationsEnabled());
         }
     }
 
     @PermissionCallback
     private void onNotifPermResult(PluginCall call) {
-        JSObject ret = new JSObject();
-        ret.put("granted", FocusGuardSystemHelper.hasNotificationPermission(getContext()));
-        call.resolve(ret);
+        resolveBool(call, "granted", FocusGuardSystemHelper.hasNotificationPermission(getContext()));
     }
 
     @PluginMethod
     public void openOverlaySettings(PluginCall call) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            Intent intent = new Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:" + getContext().getPackageName())
+            startFirstAvailableSettings(
+                call,
+                "onOverlayResult",
+                "granted",
+                FocusGuardSystemHelper.hasOverlayPermission(getContext()),
+                new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri(getContext()))
             );
-            startActivityForResult(call, intent, "onOverlayResult");
         } else {
-            JSObject ret = new JSObject();
-            ret.put("granted", true);
-            call.resolve(ret);
+            resolveBool(call, "granted", true);
         }
     }
 
     @ActivityCallback
     private void onOverlayResult(PluginCall call, ActivityResult result) {
-        if (call == null) return;
-        JSObject ret = new JSObject();
-        ret.put("granted", FocusGuardSystemHelper.hasOverlayPermission(getContext()));
-        call.resolve(ret);
+        if (call != null) resolveBool(call, "granted", FocusGuardSystemHelper.hasOverlayPermission(getContext()));
     }
 
     @PluginMethod
     public void openUsageAccessSettings(PluginCall call) {
-        try {
-            Intent intent = new Intent(
-                Settings.ACTION_USAGE_ACCESS_SETTINGS,
-                Uri.parse("package:" + getContext().getPackageName())
-            );
-            startActivityForResult(call, intent, "onUsageAccessResult");
-        } catch (Exception ignored) {
-            try {
-                Intent fallback = new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS);
-                startActivityForResult(call, fallback, "onUsageAccessResult");
-            } catch (Exception e) {
-                JSObject ret = new JSObject();
-                ret.put("granted", FocusGuardSystemHelper.hasUsageStatsPermission(getContext()));
-                call.resolve(ret);
-            }
-        }
+        startFirstAvailableSettings(
+            call,
+            "onUsageAccessResult",
+            "granted",
+            FocusGuardSystemHelper.hasUsageStatsPermission(getContext()),
+            new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, packageUri(getContext())),
+            new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+        );
     }
 
     @ActivityCallback
     private void onUsageAccessResult(PluginCall call, ActivityResult result) {
-        if (call == null) return;
-        JSObject ret = new JSObject();
-        ret.put("granted", FocusGuardSystemHelper.hasUsageStatsPermission(getContext()));
-        call.resolve(ret);
+        if (call != null) resolveBool(call, "granted", FocusGuardSystemHelper.hasUsageStatsPermission(getContext()));
     }
 
     @PluginMethod
@@ -248,9 +196,7 @@ public class FocusGuardPlugin extends Plugin {
                 FocusGuardService.clearPendingAllowedApp();
             }
         }
-        JSObject ret = new JSObject();
-        ret.put("ok", ok);
-        call.resolve(ret);
+        resolveBool(call, "ok", ok);
     }
 
     @PluginMethod
@@ -285,9 +231,7 @@ public class FocusGuardPlugin extends Plugin {
         intent.putExtra(FocusGuardConfig.EXTRA_VIBRATE_ENABLED, Boolean.TRUE.equals(call.getBoolean("vibrateEnabled", true)));
 
         ContextCompat.startForegroundService(getContext(), intent);
-        JSObject ret = new JSObject();
-        ret.put("ok", true);
-        call.resolve(ret);
+        resolveBool(call, "ok", true);
     }
 
     @PluginMethod
@@ -318,13 +262,40 @@ public class FocusGuardPlugin extends Plugin {
         if (unlockedEarly) {
             prefs.edit().putBoolean(FocusGuardConfig.KEY_UNLOCKED_EARLY, false).apply();
         }
-
         JSObject ret = new JSObject();
         ret.put("sessionId", sessionId);
         ret.put("distractionCount", count);
         ret.put("distractionTotalMs", totalMs);
         ret.put("unlockedEarlyByPin", unlockedEarly);
         call.resolve(ret);
+    }
+
+    private void startFirstAvailableSettings(
+        PluginCall call,
+        String callbackName,
+        String fallbackKey,
+        boolean fallbackValue,
+        Intent... intents
+    ) {
+        for (Intent intent : intents) {
+            if (intent == null) continue;
+            try {
+                startActivityForResult(call, intent, callbackName);
+                return;
+            } catch (Exception ignored) {
+            }
+        }
+        resolveBool(call, fallbackKey, fallbackValue);
+    }
+
+    private void resolveBool(PluginCall call, String key, boolean value) {
+        JSObject ret = new JSObject();
+        ret.put(key, value);
+        call.resolve(ret);
+    }
+
+    private Uri packageUri(Context ctx) {
+        return Uri.parse("package:" + ctx.getPackageName());
     }
 
     private String[] jsArrayToStrings(JSArray arr) {

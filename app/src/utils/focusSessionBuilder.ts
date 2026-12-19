@@ -1,6 +1,58 @@
-import type { FocusMode, FocusSession } from '../types/models';
+import type { ActiveFocusState, FocusMode, FocusSession } from '../types/models';
+import { DEFAULT_LOCK_MOTTO } from '../db/defaults';
 import { generateId } from '../db/imageStore';
 import { getLocalDateKey } from './dateAndStats';
+import { startNativeFocusGuard } from './focusGuard';
+
+const ACTIVE_STORAGE_KEY = 'qxb_active_session';
+
+export function loadPersistedActiveFocus(): ActiveFocusState | null {
+  try {
+    const raw = localStorage.getItem(ACTIVE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ActiveFocusState;
+    if (!parsed || !parsed.sessionId || !parsed.mode) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function persistActiveFocus(state: ActiveFocusState | null): void {
+  try {
+    if (state) localStorage.setItem(ACTIVE_STORAGE_KEY, JSON.stringify(state));
+    else localStorage.removeItem(ACTIVE_STORAGE_KEY);
+  } catch {
+    // 忽略本地存储异常
+  }
+}
+
+/** 统一拼装并拉起原生专注守护服务，消除恢复与启动两处的重复参数代码 */
+export function syncStartNativeGuard(
+  state: ActiveFocusState,
+  endAtMs: number,
+  soundEnabled: boolean,
+  vibrateEnabled: boolean,
+  pinModeOverride?: 'custom' | 'random',
+): void {
+  const allowed = state.forceLock ? (state.allowedApps ?? []) : [];
+  void startNativeFocusGuard({
+    sessionId: state.sessionId,
+    taskTitle: state.taskTitle,
+    startedAtMs: state.startedAt,
+    endAtMs,
+    strictMode: state.strictMode,
+    forceLock: Boolean(state.forceLock),
+    leaveGraceSec: state.leaveGraceSec,
+    lockPin: state.activeLockPin ?? '',
+    pinMode: pinModeOverride ?? state.activeLockPinMode ?? 'custom',
+    lockMotto: (state.lockMotto ?? '').trim() || DEFAULT_LOCK_MOTTO,
+    allowedPackages: allowed.map((a) => a.packageName),
+    allowedAppNames: allowed.map((a) => a.appName),
+    soundEnabled,
+    vibrateEnabled,
+  });
+}
 
 export interface BuildFocusSessionInput {
   mode: FocusMode;

@@ -209,69 +209,49 @@ export function FocusSettingsCard(props: FocusSettingsCardProps) {
           </button>
         </div>
 
-        {Capacitor.isNativePlatform() && (
-          <div className="space-y-1.5 pt-1 text-[10px]">
-            <div className="grid grid-cols-3 gap-1.5">
-              <button
-                type="button"
-                onClick={props.onRequestNotification}
-                className={`rounded-xl border px-1.5 py-2 font-medium ${
-                  perms.notificationGranted
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
-                    : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'
-                }`}
-              >
-                {perms.notificationGranted ? '✓ 通知预警' : '通知预警'}
-              </button>
-              <button
-                type="button"
-                onClick={props.onRequestOverlay}
-                className={`rounded-xl border px-1.5 py-2 font-medium ${
-                  perms.overlayGranted
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
-                    : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'
-                }`}
-              >
-                {perms.overlayGranted ? '✓ 悬浮窗锁屏' : '悬浮窗锁屏'}
-              </button>
-              <button
-                type="button"
-                onClick={props.onRequestUsageAccess}
-                className={`rounded-xl border px-1.5 py-2 font-medium ${
-                  perms.usageStatsGranted
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
-                    : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'
-                }`}
-              >
-                {perms.usageStatsGranted ? '✓ 应用识别' : '应用识别(白名单)'}
-              </button>
+        {Capacitor.isNativePlatform() && (() => {
+          const btnClass = (granted: boolean) =>
+            granted
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
+              : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300';
+          const row1 = [
+            { label: '通知预警', onText: '✓ 通知预警', ok: perms.notificationGranted, onClick: props.onRequestNotification },
+            { label: '悬浮窗锁屏', onText: '✓ 悬浮窗锁屏', ok: perms.overlayGranted, onClick: props.onRequestOverlay },
+            { label: '应用识别(白名单)', onText: '✓ 应用识别', ok: perms.usageStatsGranted, onClick: props.onRequestUsageAccess },
+          ];
+          const row2 = [
+            { label: '后台防冻结(省电无限制)', onText: '✓ 后台防冻结(无限制)', ok: perms.batteryUnrestricted, onClick: props.onRequestBatteryUnrestricted },
+            { label: '极速窗口守护(无障碍)', onText: '✓ 极速窗口守护(无障碍)', ok: perms.accessibilityGranted, onClick: props.onRequestAccessibilityGuard },
+          ];
+          return (
+            <div className="space-y-1.5 pt-1 text-[10px]">
+              <div className="grid grid-cols-3 gap-1.5">
+                {row1.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={item.onClick}
+                    className={`rounded-xl border px-1.5 py-2 font-medium ${btnClass(item.ok)}`}
+                  >
+                    {item.ok ? item.onText : item.label}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {row2.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={item.onClick}
+                    className={`rounded-xl border px-2 py-2 font-medium ${btnClass(item.ok)}`}
+                  >
+                    {item.ok ? item.onText : item.label}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={props.onRequestBatteryUnrestricted}
-                className={`rounded-xl border px-2 py-2 font-medium ${
-                  perms.batteryUnrestricted
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
-                    : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'
-                }`}
-              >
-                {perms.batteryUnrestricted ? '✓ 后台防冻结(无限制)' : '后台防冻结(省电无限制)'}
-              </button>
-              <button
-                type="button"
-                onClick={props.onRequestAccessibilityGuard}
-                className={`rounded-xl border px-2 py-2 font-medium ${
-                  perms.accessibilityGranted
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
-                    : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'
-                }`}
-              >
-                {perms.accessibilityGranted ? '✓ 极速窗口守护(无障碍)' : '极速窗口守护(无障碍)'}
-              </button>
-            </div>
-          </div>
-        )}
+          );
+        })()}
       </div>
     </section>
   );

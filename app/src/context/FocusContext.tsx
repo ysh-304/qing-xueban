@@ -9,7 +9,12 @@ import type {
 import { generateId } from '../db/imageStore';
 import { DEFAULT_LOCK_MOTTO } from '../db/defaults';
 import { playFocusChime, triggerHaptic } from '../utils/feedback';
-import { buildFocusSessionRecord } from '../utils/focusSessionBuilder';
+import {
+  buildFocusSessionRecord,
+  loadPersistedActiveFocus,
+  persistActiveFocus,
+  syncStartNativeGuard,
+} from '../utils/focusSessionBuilder';
 import { computeFocusTiming } from '../utils/dateAndStats';
 import {
   consumeNativeGuardStats,
@@ -17,12 +22,9 @@ import {
   isNativeFocusGuardRunning,
   pauseNativeFocusGuard,
   resumeNativeFocusGuard,
-  startNativeFocusGuard,
   stopNativeFocusGuard,
 } from '../utils/focusGuard';
 import { useAppData } from './AppDataContext';
-
-const ACTIVE_STORAGE_KEY = 'qxb_active_session';
 
 interface StartFocusOptions {
   mode: FocusMode;
@@ -72,32 +74,11 @@ interface FocusContextValue {
 
 const FocusContext = createContext<FocusContextValue | null>(null);
 
-function loadPersistedActive(): ActiveFocusState | null {
-  try {
-    const raw = localStorage.getItem(ACTIVE_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as ActiveFocusState;
-    if (!parsed || !parsed.sessionId || !parsed.mode) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-function persistActive(state: ActiveFocusState | null): void {
-  try {
-    if (state) localStorage.setItem(ACTIVE_STORAGE_KEY, JSON.stringify(state));
-    else localStorage.removeItem(ACTIVE_STORAGE_KEY);
-  } catch {
-    // 忽略本地存储异常
-  }
-}
-
 export function FocusProvider({ children }: { children: React.ReactNode }) {
   const { settings, setActiveTab, saveSession, toggleTaskComplete, tasks, toast } =
     useAppData();
 
-  const [active, setActive] = useState<ActiveFocusState | null>(() => loadPersistedActive());
+  const [active, setActive] = useState<ActiveFocusState | null>(() => loadPersistedActiveFocus());
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [pendingFinishDraft, setPendingFinishDraft] = useState<FocusFinishDraft | null>(null);
   const [pendingMicro5, setPendingMicro5] = useState<Micro5SuccessState | null>(null);
@@ -110,7 +91,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     activeRef.current = active;
-    persistActive(active);
+    persistActiveFocus(active);
   }, [active]);
 
   const handleSessionCompleted = useCallback(
@@ -189,23 +170,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       if (!latest || latest.sessionId !== active.sessionId || !latest.isRunning) return;
       const endAtMs =
         latest.targetDurationSec > 0 ? Date.now() + Math.max(1, timing.remainingSec) * 1000 : 0;
-      const allowed = latest.forceLock ? (latest.allowedApps ?? []) : [];
-      void startNativeFocusGuard({
-        sessionId: latest.sessionId,
-        taskTitle: latest.taskTitle,
-        startedAtMs: latest.startedAt,
-        endAtMs,
-        strictMode: latest.strictMode,
-        forceLock: Boolean(latest.forceLock),
-        leaveGraceSec: latest.leaveGraceSec,
-        lockPin: latest.activeLockPin ?? '',
-        pinMode: latest.activeLockPinMode ?? 'custom',
-        lockMotto: (latest.lockMotto ?? '').trim() || DEFAULT_LOCK_MOTTO,
-        allowedPackages: allowed.map((a) => a.packageName),
-        allowedAppNames: allowed.map((a) => a.appName),
-        soundEnabled: settings.soundEnabled,
-        vibrateEnabled: settings.vibrateEnabled,
-      });
+      syncStartNativeGuard(latest, endAtMs, settings.soundEnabled, settings.vibrateEnabled);
     });
   }, [active?.sessionId, active?.isRunning, settings.soundEnabled, settings.vibrateEnabled]);
 
@@ -289,7 +254,6 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
               return;
             }
             if (stats.distractionCount > cur.distractionCount) {
-              const delta = stats.distractionCount - cur.distractionCount;
               toast(`刚才离开专注已触发预警（累计 ${stats.distractionCount} 次分心）`, 'warning');
               setActive((prev) =>
                 prev && prev.sessionId === cur.sessionId
@@ -301,7 +265,6 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
                     }
                   : prev,
               );
-              void delta;
               return;
             }
             setActive((prev) => (prev ? { ...prev, lastLeftAppAt: null } : null));
@@ -405,22 +368,13 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       setActive(next);
       setActiveTab('focus');
       if (strictEnabled || canForceLock) {
-        void startNativeFocusGuard({
-          sessionId,
-          taskTitle,
-          startedAtMs: now,
-          endAtMs: opts.targetDurationSec > 0 ? now + opts.targetDurationSec * 1000 : 0,
-          strictMode: strictEnabled,
-          forceLock: canForceLock,
-          leaveGraceSec: settings.leaveGraceSec,
-          lockPin: activeLockPin,
-          pinMode: pinMode === 'custom' && !settings.focusLockPin ? 'random' : pinMode,
-          lockMotto: effectiveLockMotto,
-          allowedPackages: effectiveAllowedApps.map((a) => a.packageName),
-          allowedAppNames: effectiveAllowedApps.map((a) => a.appName),
-          soundEnabled: settings.soundEnabled,
-          vibrateEnabled: settings.vibrateEnabled,
-        });
+        syncStartNativeGuard(
+          next,
+          opts.targetDurationSec > 0 ? now + opts.targetDurationSec * 1000 : 0,
+          settings.soundEnabled,
+          settings.vibrateEnabled,
+          pinMode === 'custom' && !settings.focusLockPin ? 'random' : pinMode,
+        );
       }
       triggerHaptic(settings.vibrateEnabled, 35);
     },

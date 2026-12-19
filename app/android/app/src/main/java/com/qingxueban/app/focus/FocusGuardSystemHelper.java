@@ -25,23 +25,40 @@ import java.util.Locale;
 
 /** 集中封装权限检查、亮屏/通话检测、震动与白名单前台应用精准识别 */
 public final class FocusGuardSystemHelper {
-    private static final long PAUSE_CONFIRM_MS = 1_500L;
+    private static final long PAUSE_CONFIRM_MS = 800L;
 
     public static final class ForegroundAppState {
-        public static final ForegroundAppState EMPTY = new ForegroundAppState("", "", false);
+        public static final ForegroundAppState EMPTY = new ForegroundAppState("", "", false, 0L, 0L, 0L);
 
         public final String packageName;
         public final String className;
         public final boolean confirmedBySystem;
+        public final long eventWallMs;
+        public final long pausedAtWallMs;
+        public final long scannedUntilWallMs;
 
         public ForegroundAppState(String packageName, String className) {
-            this(packageName, className, false);
+            this(packageName, className, false, 0L, 0L, 0L);
         }
 
         public ForegroundAppState(String packageName, String className, boolean confirmedBySystem) {
+            this(packageName, className, confirmedBySystem, 0L, 0L, 0L);
+        }
+
+        public ForegroundAppState(
+            String packageName,
+            String className,
+            boolean confirmedBySystem,
+            long eventWallMs,
+            long pausedAtWallMs,
+            long scannedUntilWallMs
+        ) {
             this.packageName = packageName == null ? "" : packageName;
             this.className = className == null ? "" : className;
             this.confirmedBySystem = confirmedBySystem;
+            this.eventWallMs = eventWallMs;
+            this.pausedAtWallMs = pausedAtWallMs;
+            this.scannedUntilWallMs = scannedUntilWallMs;
         }
 
         public boolean isEmpty() {
@@ -142,8 +159,8 @@ public final class FocusGuardSystemHelper {
     }
 
     /**
-     * 仅扫描 sinceWallMs 之后的新前台/后台事件，遇到自身包名回到前台时立即清零历史状态，
-     * 并按 Activity 类名匹配暂停事件，避免白名单应用内切页误判离开。
+     * 增量滑动窗口扫描前台/后台事件（仅查上次游标附近约 1.2s+ 增量区间），
+     * 遇自身包名回前台立即清零，按 Activity 类名匹配暂停事件并回传真实变化时间戳。
      */
     public static ForegroundAppState detectExternalForeground(
         Context ctx,
@@ -159,15 +176,19 @@ public final class FocusGuardSystemHelper {
             long safeSince = (sinceWallMs > 0L && sinceWallMs <= nowWallMs)
                 ? sinceWallMs
                 : Math.max(0L, nowWallMs - 60_000L);
-            long queryStart = Math.max(safeSince, Math.max(0L, nowWallMs - 60_000L));
-            UsageEvents events = usm.queryEvents(queryStart, nowWallMs + 2_000L);
+            long cursorStart = fallback.scannedUntilWallMs > 0L
+                ? Math.max(safeSince, fallback.scannedUntilWallMs - 1_200L)
+                : safeSince;
+            long queryStart = Math.max(cursorStart, Math.max(0L, nowWallMs - 60_000L));
+            UsageEvents events = usm.queryEvents(queryStart, nowWallMs + 1_500L);
             if (events == null) return fallback;
 
             String selfPkg = ctx.getPackageName();
             UsageEvents.Event event = new UsageEvents.Event();
             String activePkg = fallback.packageName;
             String activeClass = fallback.className;
-            long activePausedAtMs = 0L;
+            long activePausedAtMs = fallback.pausedAtWallMs;
+            long latestEventWallMs = fallback.eventWallMs;
             boolean sawRelevantEvent = false;
 
             int resumeType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
@@ -195,6 +216,7 @@ public final class FocusGuardSystemHelper {
                         activePkg = "";
                         activeClass = "";
                         activePausedAtMs = 0L;
+                        latestEventWallMs = event.getTimeStamp();
                         sawRelevantEvent = true;
                     }
                     continue;
@@ -205,36 +227,57 @@ public final class FocusGuardSystemHelper {
                     activePkg = pkg;
                     activeClass = cls;
                     activePausedAtMs = 0L;
+                    latestEventWallMs = event.getTimeStamp();
                     sawRelevantEvent = true;
                 } else if (isPause && pkg.equals(activePkg)) {
                     if (activeClass.isEmpty() || cls.isEmpty() || cls.equals(activeClass)) {
                         activePausedAtMs = event.getTimeStamp();
+                        latestEventWallMs = event.getTimeStamp();
                         sawRelevantEvent = true;
                     }
                 }
             }
 
             if (!sawRelevantEvent) {
-                String fallbackPkg = detectByUsageStatsFallback(usm, selfPkg, queryStart, nowWallMs);
-                if (!fallbackPkg.isEmpty()
-                    && (!fallback.confirmedBySystem || !fallbackPkg.equals(fallback.packageName))) {
-                    return new ForegroundAppState(fallbackPkg, "", true);
+                if (activePausedAtMs > 0L && nowWallMs - activePausedAtMs >= PAUSE_CONFIRM_MS) {
+                    return new ForegroundAppState("", "", true, activePausedAtMs, 0L, nowWallMs);
                 }
-                return fallback;
+                UsageHit fallbackHit = detectByUsageStatsFallback(usm, selfPkg, queryStart, nowWallMs);
+                if (!fallbackHit.pkg.isEmpty()
+                    && (!fallback.confirmedBySystem || !fallbackHit.pkg.equals(fallback.packageName))) {
+                    return new ForegroundAppState(fallbackHit.pkg, "", true, fallbackHit.timeMs, 0L, nowWallMs);
+                }
+                return new ForegroundAppState(
+                    fallback.packageName,
+                    fallback.className,
+                    fallback.confirmedBySystem,
+                    fallback.eventWallMs,
+                    fallback.pausedAtWallMs,
+                    nowWallMs
+                );
             }
             if (activePausedAtMs > 0L && nowWallMs - activePausedAtMs >= PAUSE_CONFIRM_MS) {
-                return ForegroundAppState.EMPTY;
+                return new ForegroundAppState("", "", true, activePausedAtMs, 0L, nowWallMs);
             }
             if (activePkg.isEmpty()) {
-                return ForegroundAppState.EMPTY;
+                return new ForegroundAppState("", "", true, latestEventWallMs, 0L, nowWallMs);
             }
-            return new ForegroundAppState(activePkg, activeClass, true);
+            return new ForegroundAppState(activePkg, activeClass, true, latestEventWallMs, activePausedAtMs, nowWallMs);
         } catch (Exception ignored) {
             return fallback;
         }
     }
 
-    private static String detectByUsageStatsFallback(
+    private static final class UsageHit {
+        final String pkg;
+        final long timeMs;
+        UsageHit(String pkg, long timeMs) {
+            this.pkg = pkg;
+            this.timeMs = timeMs;
+        }
+    }
+
+    private static UsageHit detectByUsageStatsFallback(
         UsageStatsManager usm,
         String selfPkg,
         long queryStart,
@@ -244,9 +287,9 @@ public final class FocusGuardSystemHelper {
             List<UsageStats> stats = usm.queryUsageStats(
                 UsageStatsManager.INTERVAL_BEST,
                 Math.max(0L, queryStart - 5_000L),
-                nowWallMs + 2_000L
+                nowWallMs + 1_500L
             );
-            if (stats == null || stats.isEmpty()) return "";
+            if (stats == null || stats.isEmpty()) return new UsageHit("", 0L);
             String bestPkg = "";
             long bestTime = 0L;
             for (UsageStats s : stats) {
@@ -256,14 +299,14 @@ public final class FocusGuardSystemHelper {
                     continue;
                 }
                 long lastUsed = s.getLastTimeUsed();
-                if (lastUsed >= queryStart && lastUsed <= nowWallMs + 2_000L && lastUsed > bestTime) {
+                if (lastUsed >= queryStart && lastUsed <= nowWallMs + 1_500L && lastUsed > bestTime) {
                     bestTime = lastUsed;
                     bestPkg = pkg;
                 }
             }
-            return bestPkg;
+            return new UsageHit(bestPkg, bestTime);
         } catch (Exception ignored) {
-            return "";
+            return new UsageHit("", 0L);
         }
     }
 

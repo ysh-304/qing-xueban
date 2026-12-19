@@ -19,6 +19,7 @@ import {
 } from './focusGuard';
 import { createDefaultSettings, DEFAULT_LOCK_MOTTO } from '../db/defaults';
 import { buildFocusSessionRecord } from './focusSessionBuilder';
+import { buildImportedTasks, buildTaskRecord } from './appDataBuilders';
 
 describe('computeFocusTiming 时间戳防漂移计算', () => {
   it('模拟锁屏跨后台 2 分钟，精确还原经过秒数与剩余秒数', () => {
@@ -316,5 +317,46 @@ describe('锁屏激励语、允许应用筛选与默认设置兼容', () => {
     expect(rec.reflection).toBe('思路顺畅');
     expect(rec.syncStatus).toBe('local');
     expect(rec.peerReviewStatus).toBe('none');
+  });
+
+  it('buildTaskRecord 正确保留默认值并规范化空白与最小时长', () => {
+    const task = buildTaskRecord(
+      { title: '  刷完高数卷  ', subjectId: '', dateKey: '2026-12-19', estimatedMinutes: 2, microStep: '  打开题册  ' },
+      undefined,
+      1000,
+    );
+    expect(task.id.startsWith('task_')).toBe(true);
+    expect(task.title).toBe('刷完高数卷');
+    expect(task.subjectId).toBe('other');
+    expect(task.estimatedMinutes).toBe(5);
+    expect(task.microStep).toBe('打开题册');
+    expect(task.completed).toBe(false);
+  });
+
+  it('buildImportedTasks 自动过滤重复标题并回退无效科目至 other', () => {
+    const imported = buildImportedTasks(
+      {
+        id: 'tpl_1',
+        name: '模板',
+        category: '测试',
+        isBuiltin: false,
+        createdAt: 1,
+        updatedAt: 1,
+        syncStatus: 'local',
+        items: [
+          { title: '背单词', subjectId: 'eng', estimatedMinutes: 20 },
+          { title: '  整理错题  ', subjectId: 'unknown', estimatedMinutes: 30 },
+          { title: '   ', subjectId: 'eng', estimatedMinutes: 10 },
+        ],
+      },
+      '2026-12-19',
+      new Set(['背单词']),
+      new Set(['eng']),
+      2000,
+    );
+    expect(imported).toHaveLength(1);
+    expect(imported[0].title).toBe('整理错题');
+    expect(imported[0].subjectId).toBe('other');
+    expect(imported[0].sourceTemplateId).toBe('tpl_1');
   });
 });

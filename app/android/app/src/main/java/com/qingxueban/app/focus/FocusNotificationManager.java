@@ -16,7 +16,7 @@ import androidx.core.app.NotificationCompat;
 
 import com.qingxueban.app.MainActivity;
 
-/** 使用系统级 Chronometer 驱动通知栏实时倒计时，避免每秒 notify 触发系统限流 */
+/** 使用系统级 Chronometer + 立即显示策略驱动通知栏实时倒计时，避免延迟与限流 */
 public class FocusNotificationManager {
     private static final String TAG = "FocusNotifMgr";
     public static final String CHANNEL_ONGOING = "qxb_focus_ongoing";
@@ -25,26 +25,25 @@ public class FocusNotificationManager {
     public static final int NOTIF_ID_ALERT = 4102;
 
     private final Context ctx;
+    private final NotificationManager notificationManager;
     private String lastOngoingSignature = "";
 
     public FocusNotificationManager(Context ctx) {
         this.ctx = ctx;
+        this.notificationManager = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         createChannels();
     }
 
     public void createChannels() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || notificationManager == null) return;
         try {
-            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return;
-
             NotificationChannel ongoing = new NotificationChannel(
                 CHANNEL_ONGOING,
                 "专注计时常驻提醒",
                 NotificationManager.IMPORTANCE_LOW
             );
             ongoing.setDescription("专注期间在通知栏使用系统时钟实时显示剩余时间");
-            nm.createNotificationChannel(ongoing);
+            notificationManager.createNotificationChannel(ongoing);
 
             NotificationChannel alert = new NotificationChannel(
                 CHANNEL_ALERT,
@@ -58,17 +57,19 @@ public class FocusNotificationManager {
                 .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
                 .build();
             alert.setSound(soundUri, attrs);
-            nm.createNotificationChannel(alert);
+            notificationManager.createNotificationChannel(alert);
         } catch (Throwable t) {
             Log.e(TAG, "创建通知渠道异常", t);
         }
     }
 
-    public Notification buildOngoingNotification(FocusGuardConfig cfg, String statusText) {
-        Intent openIntent = new Intent(ctx, MainActivity.class);
-        openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent pi = PendingIntent.getActivity(ctx, 4108, openIntent, immutableFlags());
+    public Notification buildAndMarkOngoing(FocusGuardConfig cfg, String statusText) {
+        lastOngoingSignature = makeSignature(cfg, statusText);
+        return buildOngoingNotification(cfg, statusText);
+    }
 
+    public Notification buildOngoingNotification(FocusGuardConfig cfg, String statusText) {
+        PendingIntent pi = buildAppIntent(4108, Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_ONGOING)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(cfg.forceLock ? "轻学伴 · 强制锁机守护中" : "轻学伴 · 专注守护中")
@@ -76,19 +77,20 @@ public class FocusNotificationManager {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_STOPWATCH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            // 消除 Android 12~15 默认延迟展示导致开始专注后 1~10 秒才出现通知
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(pi);
 
         if (!cfg.isPaused && cfg.endAtMs > 0L) {
-            builder.setShowWhen(true)
-                .setWhen(cfg.endAtMs)
-                .setUsesChronometer(true);
+            builder.setShowWhen(true).setWhen(cfg.endAtMs).setUsesChronometer(true);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 builder.setChronometerCountDown(true);
             }
         } else if (!cfg.isPaused && cfg.startedAtMs > 0L) {
-            builder.setShowWhen(true)
-                .setWhen(cfg.startedAtMs)
-                .setUsesChronometer(true);
+            builder.setShowWhen(true).setWhen(cfg.startedAtMs).setUsesChronometer(true);
         } else {
             builder.setShowWhen(false).setUsesChronometer(false);
         }
@@ -97,13 +99,12 @@ public class FocusNotificationManager {
 
     /** 仅当关键状态变化时刷新常驻通知，彻底告别每秒 notify 限流 */
     public void updateOngoingIfChanged(FocusGuardConfig cfg, String statusText) {
-        String sig = cfg.sessionId + "|" + cfg.forceLock + "|" + cfg.isPaused + "|" + cfg.endAtMs + "|" + statusText;
+        String sig = makeSignature(cfg, statusText);
         if (sig.equals(lastOngoingSignature)) return;
         lastOngoingSignature = sig;
         try {
-            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) {
-                nm.notify(NOTIF_ID_ONGOING, buildOngoingNotification(cfg, statusText));
+            if (notificationManager != null) {
+                notificationManager.notify(NOTIF_ID_ONGOING, buildOngoingNotification(cfg, statusText));
             }
         } catch (Throwable t) {
             Log.e(TAG, "刷新常驻通知失败", t);
@@ -119,17 +120,11 @@ public class FocusNotificationManager {
             if (cfg.vibrateEnabled) {
                 FocusGuardSystemHelper.vibratePattern(ctx, new long[]{0, 180, 90, 180, 90, 260});
             }
-            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return;
-
-            Intent openIntent = new Intent(ctx, MainActivity.class);
-            openIntent.setFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK
-                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            if (notificationManager == null) return;
+            PendingIntent pi = buildAppIntent(
+                4109,
+                Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             );
-            PendingIntent pi = PendingIntent.getActivity(ctx, 4109, openIntent, immutableFlags());
-
             String title = cfg.forceLock
                 ? "专注强制锁机已触发"
                 : (firstAlert ? "分心预警：请立即回到轻学伴！" : "仍在离开专注中，快回来吧");
@@ -147,13 +142,12 @@ public class FocusNotificationManager {
                 .setContentIntent(pi);
 
             if (cfg.soundEnabled) {
-                Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-                builder.setSound(soundUri);
+                builder.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION));
             }
             if (cfg.vibrateEnabled) {
                 builder.setVibrate(new long[]{0, 200, 100, 200});
             }
-            nm.notify(NOTIF_ID_ALERT, builder.build());
+            notificationManager.notify(NOTIF_ID_ALERT, builder.build());
         } catch (Throwable t) {
             Log.e(TAG, "发送分心预警通知失败", t);
         }
@@ -164,13 +158,8 @@ public class FocusNotificationManager {
             if (cfg.vibrateEnabled) {
                 FocusGuardSystemHelper.vibratePattern(ctx, new long[]{0, 160, 80, 160});
             }
-            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return;
-
-            Intent openIntent = new Intent(ctx, MainActivity.class);
-            openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            PendingIntent pi = PendingIntent.getActivity(ctx, 4110, openIntent, immutableFlags());
-
+            if (notificationManager == null) return;
+            PendingIntent pi = buildAppIntent(4110, Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             Notification notif = new NotificationCompat.Builder(ctx, CHANNEL_ALERT)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle("专注已完成，已自动解锁")
@@ -179,7 +168,7 @@ public class FocusNotificationManager {
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .build();
-            nm.notify(NOTIF_ID_ALERT, notif);
+            notificationManager.notify(NOTIF_ID_ALERT, notif);
         } catch (Throwable t) {
             Log.e(TAG, "发送完成通知失败", t);
         }
@@ -187,16 +176,21 @@ public class FocusNotificationManager {
 
     public void cancelAlert() {
         try {
-            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) nm.cancel(NOTIF_ID_ALERT);
+            if (notificationManager != null) notificationManager.cancel(NOTIF_ID_ALERT);
         } catch (Throwable ignored) {
         }
     }
 
-    private int immutableFlags() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            return PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
-        }
-        return PendingIntent.FLAG_UPDATE_CURRENT;
+    private String makeSignature(FocusGuardConfig cfg, String statusText) {
+        return cfg.sessionId + "|" + cfg.forceLock + "|" + cfg.isPaused + "|" + cfg.endAtMs + "|" + statusText;
+    }
+
+    private PendingIntent buildAppIntent(int requestCode, int flags) {
+        Intent openIntent = new Intent(ctx, MainActivity.class);
+        openIntent.setFlags(flags);
+        int piFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+            ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            : PendingIntent.FLAG_UPDATE_CURRENT;
+        return PendingIntent.getActivity(ctx, requestCode, openIntent, piFlags);
     }
 }
