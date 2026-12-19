@@ -1,0 +1,7 @@
+{
+    "version":  "1.3.0",
+    "publishedAt":  "2026-12-19",
+    "notes":  "1. 优化待办与专注科目标签：改为可选（默认不分类，写完任务名即可直接添加）\n2. 新增待办与专注页支持现场「+ 自定义」新建科目并自动选中，以及就地「编辑/管理」改名、换色、删减默认科目\n3. 未分类待办卡片更清爽，减少视觉干扰",
+    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v1.3.0/QingXueBan-v1.3.0.apk",
+    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v1.3.0"
+}
