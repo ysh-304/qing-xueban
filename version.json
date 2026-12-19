@@ -1,7 +1,0 @@
-{
-    "version":  "1.6.1",
-    "publishedAt":  "2026-12-19",
-    "notes":  "1. 修复在专注进行中页面内点击打开「允许使用的应用」后 5 秒仍触发强制锁屏的问题（统一软件内与锁屏页的白名单放行状态交接）\n2. 优化前台应用识别：同步记录前后台切换时间、精确按 Activity 类名匹配暂停事件，避免白名单应用内部切页误判离开",
-    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v1.6.1/QingXueBan-v1.6.1.apk",
-    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v1.6.1"
-}

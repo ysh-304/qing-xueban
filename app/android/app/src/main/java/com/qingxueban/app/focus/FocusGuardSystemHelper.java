@@ -3,6 +3,7 @@ package com.qingxueban.app.focus;
 import android.Manifest;
 import android.app.AppOpsManager;
 import android.app.usage.UsageEvents;
+import android.app.usage.UsageStats;
 import android.app.usage.UsageStatsManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -18,19 +19,27 @@ import android.util.TypedValue;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 
+import java.util.List;
+
 /** 集中封装权限检查、亮屏/通话检测、震动与白名单前台应用精准识别 */
 public final class FocusGuardSystemHelper {
     private static final long PAUSE_CONFIRM_MS = 1_500L;
 
     public static final class ForegroundAppState {
-        public static final ForegroundAppState EMPTY = new ForegroundAppState("", "");
+        public static final ForegroundAppState EMPTY = new ForegroundAppState("", "", false);
 
         public final String packageName;
         public final String className;
+        public final boolean confirmedBySystem;
 
         public ForegroundAppState(String packageName, String className) {
+            this(packageName, className, false);
+        }
+
+        public ForegroundAppState(String packageName, String className, boolean confirmedBySystem) {
             this.packageName = packageName == null ? "" : packageName;
             this.className = className == null ? "" : className;
+            this.confirmedBySystem = confirmedBySystem;
         }
 
         public boolean isEmpty() {
@@ -113,9 +122,11 @@ public final class FocusGuardSystemHelper {
             UsageStatsManager usm = (UsageStatsManager) ctx.getSystemService(Context.USAGE_STATS_SERVICE);
             if (usm == null) return fallback;
 
-            long safeSince = sinceWallMs > 0L ? sinceWallMs : (nowWallMs - 60_000L);
-            long queryStart = Math.max(safeSince, nowWallMs - 60_000L);
-            UsageEvents events = usm.queryEvents(queryStart, nowWallMs);
+            long safeSince = (sinceWallMs > 0L && sinceWallMs <= nowWallMs)
+                ? sinceWallMs
+                : Math.max(0L, nowWallMs - 60_000L);
+            long queryStart = Math.max(safeSince, Math.max(0L, nowWallMs - 60_000L));
+            UsageEvents events = usm.queryEvents(queryStart, nowWallMs + 2_000L);
             if (events == null) return fallback;
 
             String selfPkg = ctx.getPackageName();
@@ -141,7 +152,9 @@ public final class FocusGuardSystemHelper {
                 }
                 int type = event.getEventType();
                 boolean isResume = (type == resumeType || type == UsageEvents.Event.MOVE_TO_FOREGROUND);
-                boolean isPause = (type == pauseType || type == UsageEvents.Event.MOVE_TO_BACKGROUND);
+                boolean isStopped = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    && type == UsageEvents.Event.ACTIVITY_STOPPED;
+                boolean isPause = (type == pauseType || type == UsageEvents.Event.MOVE_TO_BACKGROUND || isStopped);
 
                 if (selfPkg.equals(pkg)) {
                     if (isResume) {
@@ -168,6 +181,11 @@ public final class FocusGuardSystemHelper {
             }
 
             if (!sawRelevantEvent) {
+                String fallbackPkg = detectByUsageStatsFallback(usm, selfPkg, queryStart, nowWallMs);
+                if (!fallbackPkg.isEmpty()
+                    && (!fallback.confirmedBySystem || !fallbackPkg.equals(fallback.packageName))) {
+                    return new ForegroundAppState(fallbackPkg, "", true);
+                }
                 return fallback;
             }
             if (activePausedAtMs > 0L && nowWallMs - activePausedAtMs >= PAUSE_CONFIRM_MS) {
@@ -176,9 +194,42 @@ public final class FocusGuardSystemHelper {
             if (activePkg.isEmpty()) {
                 return ForegroundAppState.EMPTY;
             }
-            return new ForegroundAppState(activePkg, activeClass);
+            return new ForegroundAppState(activePkg, activeClass, true);
         } catch (Exception ignored) {
             return fallback;
+        }
+    }
+
+    private static String detectByUsageStatsFallback(
+        UsageStatsManager usm,
+        String selfPkg,
+        long queryStart,
+        long nowWallMs
+    ) {
+        try {
+            List<UsageStats> stats = usm.queryUsageStats(
+                UsageStatsManager.INTERVAL_BEST,
+                Math.max(0L, queryStart - 5_000L),
+                nowWallMs + 2_000L
+            );
+            if (stats == null || stats.isEmpty()) return "";
+            String bestPkg = "";
+            long bestTime = 0L;
+            for (UsageStats s : stats) {
+                if (s == null) continue;
+                String pkg = s.getPackageName();
+                if (pkg == null || pkg.isEmpty() || selfPkg.equals(pkg) || "com.android.systemui".equals(pkg)) {
+                    continue;
+                }
+                long lastUsed = s.getLastTimeUsed();
+                if (lastUsed >= queryStart && lastUsed <= nowWallMs + 2_000L && lastUsed > bestTime) {
+                    bestTime = lastUsed;
+                    bestPkg = pkg;
+                }
+            }
+            return bestPkg;
+        } catch (Exception ignored) {
+            return "";
         }
     }
 
