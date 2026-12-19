@@ -1,0 +1,7 @@
+{
+    "version":  "1.6.2",
+    "publishedAt":  "2026-12-19",
+    "notes":  "1. 彻底修复退出白名单应用到桌面后再切其他应用不锁屏的问题（白名单期间保持 3.5 秒精确闹钟防冻结巡检，并补充 USE_EXACT_ALARM 权限）\n2. 优化闹钟广播主线程同步检查、增加 UsageStats 二级兜底、ACTIVITY_STOPPED 识别与息屏后亮屏自动恢复",
+    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v1.6.2/QingXueBan-v1.6.2.apk",
+    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v1.6.2"
+}
