@@ -1,0 +1,7 @@
+{
+    "version":  "1.8.0",
+    "publishedAt":  "2026-12-20",
+    "notes":  "单人自律版深度优化：移除锁屏遮罩强制常亮并新增可选OLED极简常亮桌钟、结束闹钟升级防冻结唤醒并补齐普通定时/休息后台提醒、修复长番茄休息时长与分心时长统计及白名单权限提示、新增昨/今/明待办切换与昨日未完成一键顺延、每日重复习惯任务、自定义专注时长、线下专注手动补录、锁屏密码连错退避及桌面小组件跨零点实时校准",
+    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v1.8.0/QingXueBan-v1.8.0.apk",
+    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v1.8.0"
+}
