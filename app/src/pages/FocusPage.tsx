@@ -5,10 +5,11 @@ import { useFocusGuardControls } from '../hooks/useFocusGuardControls';
 import { FocusTimerCard } from '../components/focus/FocusTimerCard';
 import { FocusSetupPanel } from '../components/focus/FocusSetupPanel';
 import { FocusActiveExtras } from '../components/focus/FocusActiveExtras';
+import { ImmersiveClockModal } from '../components/focus/ImmersiveClockModal';
 import { PinLockModal } from '../components/PinLockModal';
 import { LockMottoModal } from '../components/LockMottoModal';
 import { AllowedAppsModal } from '../components/AllowedAppsModal';
-import { computeFocusTiming, getLocalDateKey } from '../utils/dateAndStats';
+import { computeFocusTiming } from '../utils/dateAndStats';
 import type { FocusMode } from '../types/models';
 
 const MODE_TABS: Array<{ key: FocusMode; label: string }> = [
@@ -19,24 +20,27 @@ const MODE_TABS: Array<{ key: FocusMode; label: string }> = [
 ];
 
 export function FocusPage() {
-  const { subjectMap, tasks, settings, updateSettings, toast } = useAppData();
+  const { todayKey, subjectMap, tasks, settings, updateSettings, toast } = useAppData();
   const { active, nowMs, startFocus, togglePause, finishNow, openAbandonModal } = useFocus();
   const guard = useFocusGuardControls();
 
-  const [selectedMode, setSelectedMode] = useState<FocusMode>(settings.defaultFocusMode || 'pomodoro');
+  const [selectedMode, setSelectedMode] = useState<FocusMode>(
+    settings.defaultFocusMode && settings.defaultFocusMode !== 'manual' ? settings.defaultFocusMode : 'pomodoro',
+  );
   const [pomodoroMin, setPomodoroMin] = useState<number>(settings.pomodoroFocusMin || 25);
-  const [countdownMin, setCountdownMin] = useState<number>(45);
+  const [countdownMin, setCountdownMin] = useState<number>(settings.customFocusMinutes || 45);
   const [selectedTaskId, setSelectedTaskId] = useState<string>('');
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('other');
   const [customTitle, setCustomTitle] = useState<string>('');
   const [pinSetupOpen, setPinSetupOpen] = useState<boolean>(false);
   const [mottoModalOpen, setMottoModalOpen] = useState<boolean>(false);
   const [allowedAppsModalOpen, setAllowedAppsModalOpen] = useState<boolean>(false);
+  const [immersiveOpen, setImmersiveOpen] = useState<boolean>(false);
   const [pendingAction, setPendingAction] = useState<'pause' | 'finish' | 'abandon' | null>(null);
 
   const todayTasks = useMemo(
-    () => tasks.filter((t) => t.dateKey === getLocalDateKey() && !t.completed),
-    [tasks],
+    () => tasks.filter((t) => t.dateKey === todayKey && !t.completed),
+    [tasks, todayKey],
   );
 
   const activeTiming = active ? computeFocusTiming(active, nowMs) : null;
@@ -122,6 +126,7 @@ export function FocusPage() {
         previewSubtitle={previewSubtitle}
         onStart={handleStart}
         onGuardAction={guardAction}
+        onOpenImmersiveClock={() => setImmersiveOpen(true)}
       />
 
       {!active && (
@@ -129,6 +134,7 @@ export function FocusPage() {
           selectedMode={selectedMode}
           pomodoroMin={pomodoroMin}
           pomodoroShortBreakMin={settings.pomodoroShortBreakMin}
+          pomodoroLongBreakMin={settings.pomodoroLongBreakMin}
           countdownMin={countdownMin}
           todayTasks={todayTasks}
           subjectMap={subjectMap}
@@ -142,7 +148,10 @@ export function FocusPage() {
           allowedApps={guard.allowedApps}
           perms={guard.perms}
           onChangePomodoroMin={setPomodoroMin}
-          onChangeCountdownMin={setCountdownMin}
+          onChangeCountdownMin={(min) => {
+            setCountdownMin(min);
+            void updateSettings({ customFocusMinutes: min });
+          }}
           onChangeTaskId={setSelectedTaskId}
           onChangeSubjectId={setSelectedSubjectId}
           onChangeCustomTitle={setCustomTitle}
@@ -178,9 +187,21 @@ export function FocusPage() {
         open={allowedAppsModalOpen}
         selected={guard.allowedApps}
         usageStatsGranted={guard.perms.usageStatsGranted}
+        accessibilityGranted={guard.perms.accessibilityGranted}
         onRequestUsageAccess={guard.requestUsageAccess}
         onClose={() => setAllowedAppsModalOpen(false)}
         onSave={guard.saveAllowedApps}
+      />
+
+      <ImmersiveClockModal
+        open={immersiveOpen && Boolean(active)}
+        active={active}
+        displaySec={displaySec}
+        progress={progress}
+        fallbackMotto={guard.lockMotto}
+        onClose={() => setImmersiveOpen(false)}
+        onTogglePause={() => guardAction('pause')}
+        onLaunchAllowedApp={(pkg, name) => void guard.launchAllowedApp(pkg, name)}
       />
 
       <PinLockModal

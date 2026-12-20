@@ -37,6 +37,7 @@ export function buildTaskRecord(
     priority: input.priority ?? existing?.priority ?? 'medium',
     completed: input.completed ?? existing?.completed ?? false,
     completedAt: input.completedAt ?? existing?.completedAt,
+    repeatDaily: input.repeatDaily ?? existing?.repeatDaily ?? false,
     sortOrder: input.sortOrder ?? existing?.sortOrder ?? now,
     sourceTemplateId: input.sourceTemplateId ?? existing?.sourceTemplateId,
     createdAt: existing?.createdAt ?? now,

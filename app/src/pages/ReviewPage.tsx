@@ -5,6 +5,7 @@ import { ModalShell } from '../components/ModalShell';
 import { PosterModal } from '../components/PosterModal';
 import { ReviewDashboardTab } from '../components/review/ReviewDashboardTab';
 import { ReviewTimelineTab } from '../components/review/ReviewTimelineTab';
+import { ManualSessionModal } from '../components/review/ManualSessionModal';
 import { ProofThumbnail, ReviewAlbumTab } from '../components/review/ReviewAlbumTab';
 import { buildSubjectBreakdown } from '../utils/posterGenerator';
 import {
@@ -12,7 +13,6 @@ import {
   formatClockTime,
   formatDurationZh,
   getHeatmapDateKeys,
-  getLocalDateKey,
   getRecentDateKeys,
   shiftDateKey,
 } from '../utils/dateAndStats';
@@ -22,6 +22,7 @@ type ReviewSubTab = 'dashboard' | 'timeline' | 'album';
 
 export function ReviewPage() {
   const {
+    todayKey,
     subjects,
     subjectMap,
     tasks,
@@ -29,18 +30,20 @@ export function ReviewPage() {
     dailySummaries,
     settings,
     streakInfo,
+    saveSession,
     updateSessionReflection,
     removeSession,
     removeSessionImage,
     useProtectCardForDate,
+    toast,
   } = useAppData();
 
-  const todayKey = getLocalDateKey();
   const [subTab, setSubTab] = useState<ReviewSubTab>('dashboard');
   const [range, setRange] = useState<'today' | 'week' | 'month'>('week');
   const [timelineDate, setTimelineDate] = useState<string>(todayKey);
   const [albumSubject, setAlbumSubject] = useState<string>('all');
   const [posterOpen, setPosterOpen] = useState(false);
+  const [manualModalOpen, setManualModalOpen] = useState(false);
   const [detailSession, setDetailSession] = useState<FocusSession | null>(null);
   const [editingReflection, setEditingReflection] = useState('');
 
@@ -222,6 +225,7 @@ export function ReviewPage() {
             })
           }
           onOpenDetail={openDetail}
+          onOpenManualModal={() => setManualModalOpen(true)}
         />
       )}
 
@@ -318,6 +322,15 @@ export function ReviewPage() {
       </ModalShell>
 
       <PosterModal open={posterOpen} onClose={() => setPosterOpen(false)} />
+
+      <ManualSessionModal
+        open={manualModalOpen}
+        defaultDateKey={timelineDate}
+        todayKey={todayKey}
+        onClose={() => setManualModalOpen(false)}
+        onSave={saveSession}
+        onToast={toast}
+      />
     </div>
   );
 }

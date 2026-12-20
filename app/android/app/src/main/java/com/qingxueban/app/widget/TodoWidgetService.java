@@ -52,7 +52,7 @@ public class TodoWidgetService extends RemoteViewsService {
         private void reload() {
             items.clear();
             JSONObject snap = WidgetStorage.getSnapshot(context);
-            if (snap == null) return;
+            if (!WidgetStorage.isSnapshotForToday(snap)) return;
             isDark = snap.optBoolean("isDark", false);
             JSONArray arr = snap.optJSONArray("tasks");
             if (arr == null) return;

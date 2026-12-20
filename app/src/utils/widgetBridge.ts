@@ -20,6 +20,7 @@ export interface WidgetSnapshot {
   streakDays: number;
   countdownTitle: string;
   countdownDays: number;
+  countdownTargetDate?: string;
   totalTodayTasks: number;
   completedTodayTasks: number;
   tasks: WidgetTaskItem[];
@@ -32,7 +33,7 @@ export interface WidgetPendingToggle {
 }
 
 export interface WidgetLaunchAction {
-  type: 'new_task' | 'micro5';
+  type: 'new_task' | 'micro5' | 'start_focus';
   ts: number;
 }
 
@@ -81,6 +82,7 @@ export function buildWidgetSnapshot(args: {
     streakDays: args.streakDays,
     countdownTitle: pinned?.title ?? '',
     countdownDays,
+    countdownTargetDate: pinned?.targetDate ?? '',
     totalTodayTasks: todayTasks.length,
     completedTodayTasks: todayTasks.filter((t) => t.completed).length,
     tasks: todayTasks.slice(0, 30).map((t) => {
@@ -121,7 +123,7 @@ export async function consumeWidgetPending(): Promise<{
     if (res.launchAction) {
       try {
         const parsed = JSON.parse(res.launchAction) as { type?: string; ts?: number };
-        if (parsed.type === 'new_task' || parsed.type === 'micro5') {
+        if (parsed.type === 'new_task' || parsed.type === 'micro5' || parsed.type === 'start_focus') {
           launchAction = { type: parsed.type, ts: parsed.ts ?? Date.now() };
         }
       } catch {

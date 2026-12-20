@@ -1,4 +1,4 @@
-import type { ActiveFocusState, DailySummary, FocusSession } from '../types/models';
+import type { ActiveFocusState, DailySummary, FocusMode, FocusSession } from '../types/models';
 import { getLocalDateKey } from '../db/defaults';
 
 export { getLocalDateKey };
@@ -229,6 +229,28 @@ export function calculateStreaks(
   };
 }
 
+/** 计算本轮专注结束后的推荐休息时长（与番茄钟档位显示同源） */
+export function computeRecommendedBreakMin(args: {
+  mode: FocusMode;
+  targetDurationSec: number;
+  completedPomodoroRound: number;
+  shortBreakMin: number;
+  longBreakMin: number;
+}): number {
+  const shortMin = Math.max(1, args.shortBreakMin);
+  if (
+    args.mode === 'pomodoro' &&
+    args.completedPomodoroRound > 0 &&
+    args.completedPomodoroRound % 4 === 0
+  ) {
+    return Math.max(10, args.longBreakMin);
+  }
+  if (args.targetDurationSec >= 45 * 60) {
+    return Math.max(10, shortMin);
+  }
+  return shortMin;
+}
+
 /** CSV 字段转义 */
 export function escapeCsvCell(value: string | number | undefined | null): string {
   const str = value === undefined || value === null ? '' : String(value);
@@ -264,6 +286,7 @@ export function buildSessionsCsv(
     stopwatch: '心流正计时',
     countdown: '自定义倒计时',
     micro5: '5分钟微起步',
+    manual: '线下补录',
   };
 
   const rows = sessions
@@ -302,6 +325,8 @@ export function getModeLabel(mode: string): string {
       return '自定义倒计时';
     case 'micro5':
       return '5分钟微起步';
+    case 'manual':
+      return '线下补录';
     default:
       return mode;
   }

@@ -146,13 +146,20 @@ public class FocusWakeScheduler {
             AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
             if (am == null) return;
             PendingIntent pi = buildServicePi(REQ_ALARM_FINISH, FocusGuardConfig.ACTION_ALARM_FINISH);
-            long delayMs = Math.max(1_000L, endAtMs - System.currentTimeMillis() + 200L);
-            long triggerAt = SystemClock.elapsedRealtime() + delayMs;
+            long triggerWallMs = Math.max(System.currentTimeMillis() + 1_000L, endAtMs + 200L);
             boolean canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms();
-            if (canExact) {
-                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+            if (canExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                Intent showIntent = new Intent(ctx, MainActivity.class);
+                showIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                PendingIntent showPi = PendingIntent.getActivity(ctx, REQ_ALARM_SHOW, showIntent, immutableFlags());
+                am.setAlarmClock(new AlarmManager.AlarmClockInfo(triggerWallMs, showPi), pi);
             } else {
-                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+                long delayMs = Math.max(1_000L, triggerWallMs - System.currentTimeMillis());
+                am.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    SystemClock.elapsedRealtime() + delayMs,
+                    pi
+                );
             }
         } catch (Throwable t) {
             Log.w(TAG, "调度结束唤醒闹钟失败", t);

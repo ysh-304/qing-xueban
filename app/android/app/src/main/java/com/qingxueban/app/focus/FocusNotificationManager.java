@@ -70,9 +70,12 @@ public class FocusNotificationManager {
 
     public Notification buildOngoingNotification(FocusGuardConfig cfg, String statusText) {
         PendingIntent pi = buildAppIntent(4108, Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        String ongoingTitle = cfg.forceLock
+            ? "轻学伴 · 强制锁机守护中"
+            : (cfg.strictMode ? "轻学伴 · 严格专注守护中" : "轻学伴 · 计时进行中");
         NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_ONGOING)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle(cfg.forceLock ? "轻学伴 · 强制锁机守护中" : "轻学伴 · 专注守护中")
+            .setContentTitle(ongoingTitle)
             .setContentText(statusText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -160,10 +163,17 @@ public class FocusNotificationManager {
             }
             if (notificationManager == null) return;
             PendingIntent pi = buildAppIntent(4110, Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            boolean isBreak = cfg.taskTitle != null && cfg.taskTitle.contains("休息");
+            String doneTitle = cfg.forceLock
+                ? "专注已完成，已自动解锁"
+                : (isBreak ? "休息时间结束" : "专注计时已完成");
+            String doneBody = isBreak
+                ? "短暂休息已结束，随时开启下一轮专注吧。"
+                : "「" + cfg.taskTitle + "」到点啦，回来记录心得或休息一下吧。";
             Notification notif = new NotificationCompat.Builder(ctx, CHANNEL_ALERT)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle("专注已完成，已自动解锁")
-                .setContentText("「" + cfg.taskTitle + "」到点啦，回来记录心得或休息一下吧。")
+                .setContentTitle(doneTitle)
+                .setContentText(doneBody)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
                 .setContentIntent(pi)
@@ -182,7 +192,7 @@ public class FocusNotificationManager {
     }
 
     private String makeSignature(FocusGuardConfig cfg, String statusText) {
-        return cfg.sessionId + "|" + cfg.forceLock + "|" + cfg.isPaused + "|" + cfg.endAtMs + "|" + statusText;
+        return cfg.sessionId + "|" + cfg.strictMode + "|" + cfg.forceLock + "|" + cfg.isPaused + "|" + cfg.endAtMs + "|" + statusText;
     }
 
     private PendingIntent buildAppIntent(int requestCode, int flags) {

@@ -33,6 +33,7 @@ interface FocusGuardNative {
   openAppDetailsSettings(): Promise<{ ok: boolean }>;
   listInstalledApps(): Promise<{ apps: InstalledAppInfo[] }>;
   launchApp(options: { packageName: string }): Promise<{ ok: boolean }>;
+  setKeepScreenOn(options: { enabled: boolean }): Promise<{ ok: boolean }>;
   isGuardRunning(): Promise<{ running: boolean; sessionId: string }>;
   startGuard(options: {
     sessionId: string;
@@ -288,4 +289,35 @@ export async function consumeNativeGuardStats(): Promise<FocusGuardStats | null>
   } catch {
     return null;
   }
+}
+
+let webWakeLock: { release?: () => Promise<void> } | null = null;
+
+/** 控制屏幕常亮（原生优先通过 Window FLAG，网页端优雅降级至 Wake Lock API） */
+export async function setNativeKeepScreenOn(enabled: boolean): Promise<boolean> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const res = await FocusGuard.setKeepScreenOn({ enabled });
+      return Boolean(res?.ok);
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const wl = (navigator as Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<{ release?: () => Promise<void> }> };
+    }).wakeLock;
+    if (enabled && wl?.request) {
+      webWakeLock = await wl.request('screen');
+      return true;
+    }
+    if (!enabled && webWakeLock?.release) {
+      await webWakeLock.release();
+      webWakeLock = null;
+      return true;
+    }
+  } catch {
+    // 网页环境不支持或被策略拒绝时静默降级
+  }
+  return false;
 }

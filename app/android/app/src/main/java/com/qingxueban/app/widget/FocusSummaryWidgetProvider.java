@@ -38,9 +38,13 @@ public class FocusSummaryWidgetProvider extends AppWidgetProvider {
             JSONObject snap = WidgetStorage.getSnapshot(context);
 
             if (snap != null) {
+                boolean isToday = WidgetStorage.isSnapshotForToday(snap);
                 String cdTitle = snap.optString("countdownTitle", "");
-                int cdDays = snap.optInt("countdownDays", -1);
-                int focusMin = snap.optInt("todayEffectiveMin", 0);
+                int cdDays = WidgetStorage.computeDaysUntil(
+                    snap.optString("countdownTargetDate", ""),
+                    snap.optInt("countdownDays", -1)
+                );
+                int focusMin = isToday ? snap.optInt("todayEffectiveMin", 0) : 0;
                 int goalMin = Math.max(1, snap.optInt("dailyGoalMin", 30));
                 int streak = snap.optInt("streakDays", 0);
 
@@ -62,6 +66,7 @@ public class FocusSummaryWidgetProvider extends AppWidgetProvider {
             }
 
             views.setOnClickPendingIntent(R.id.summary_root, buildActivityIntent(context, 2001, null));
+            views.setOnClickPendingIntent(R.id.summary_btn_focus, buildActivityIntent(context, 2003, "start_focus"));
             views.setOnClickPendingIntent(R.id.summary_btn_micro5, buildActivityIntent(context, 2002, "micro5"));
             appWidgetManager.updateAppWidget(widgetId, views);
         }

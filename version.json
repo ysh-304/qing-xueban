@@ -1,7 +1,0 @@
-{
-    "version":  "1.7.1",
-    "publishedAt":  "2026-12-19",
-    "notes":  "1. 消除开始专注后通知中心 1~10 秒不固定延迟（启用 FOREGROUND_SERVICE_IMMEDIATE 立即显示与通知签名同步）\n2. 全面优化前台应用与退出白名单检测响应速度（无障碍 20ms 事件直推、纯使用情况模式 400ms 增量滑动扫描、800ms 暂停确认与离开时间戳精确回溯）\n3. 全项目代码精简与提效重构：拆分 FocusWakeScheduler/FocusWhitelistTracker、精简 FocusGuardPlugin/AppDataContext/FocusContext，减少重复 I/O 与渲染",
-    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v1.7.1/QingXueBan-v1.7.1.apk",
-    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v1.7.1"
-}

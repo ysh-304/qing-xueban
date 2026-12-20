@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { ProofThumbnail } from './ReviewAlbumTab';
 import { formatClockTime, formatDateLabel, formatDurationZh, getModeLabel } from '../../utils/dateAndStats';
 import type { FocusSession, Subject } from '../../types/models';
@@ -11,6 +11,7 @@ interface ReviewTimelineTabProps {
   subjectMap: Map<string, Subject>;
   onShiftDate: (delta: number) => void;
   onOpenDetail: (session: FocusSession) => void;
+  onOpenManualModal: () => void;
 }
 
 export function ReviewTimelineTab({
@@ -21,9 +22,24 @@ export function ReviewTimelineTab({
   subjectMap,
   onShiftDate,
   onOpenDetail,
+  onOpenManualModal,
 }: ReviewTimelineTabProps) {
   return (
     <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+          当日共 <strong className="tabular-nums text-slate-800 dark:text-slate-200">{timelineSessions.length}</strong> 条记录
+        </span>
+        <button
+          type="button"
+          onClick={onOpenManualModal}
+          className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100 dark:border-sky-800 dark:bg-blue-950/50 dark:text-sky-300"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          补录线下专注
+        </button>
+      </div>
+
       <div className="flex items-center justify-between rounded-2xl border border-slate-200/80 bg-white px-3 py-2.5 dark:border-slate-800 dark:bg-slate-900">
         <button
           type="button"

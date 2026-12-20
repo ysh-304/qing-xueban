@@ -34,7 +34,18 @@ import {
   buildTaskRecord,
   buildTemplateRecord,
 } from '../utils/appDataBuilders';
-import { calculateFocusScore, calculateStreaks, getLocalDateKey, type StreakInfo } from '../utils/dateAndStats';
+import {
+  buildDailyHabitTasksForDate,
+  buildRolloverUpdates,
+  findYesterdayPendingTasks,
+} from '../utils/taskRollover';
+import { useTodayDateKey } from '../hooks/useTodayDateKey';
+import {
+  calculateFocusScore,
+  calculateStreaks,
+  shiftDateKey,
+  type StreakInfo,
+} from '../utils/dateAndStats';
 import { buildWidgetSnapshot, consumeWidgetPending, syncWidgetSnapshot } from '../utils/widgetBridge';
 import { ToastOverlay, type ToastItem } from '../components/ToastOverlay';
 
@@ -47,6 +58,7 @@ export interface WidgetLaunchSignal {
 
 interface AppDataContextValue {
   ready: boolean;
+  todayKey: string;
   activeTab: TabKey;
   setActiveTab: (tab: TabKey) => void;
   subjects: Subject[];
@@ -70,7 +82,9 @@ interface AppDataContextValue {
   removeSubject: (subjectId: string) => Promise<void>;
   saveTask: (task: Partial<StudyTask> & { title: string; subjectId: string; dateKey: string }) => Promise<StudyTask>;
   toggleTaskComplete: (taskId: string) => Promise<void>;
+  postponeTaskToDate: (taskId: string, targetDateKey: string, successMessage?: string) => Promise<void>;
   postponeTaskToTomorrow: (taskId: string) => Promise<void>;
+  rolloverYesterdayTasks: () => Promise<number>;
   removeTask: (taskId: string) => Promise<void>;
   saveCountdown: (item: Partial<ExamCountdown> & { title: string; targetDate: string; color: string }) => Promise<void>;
   removeCountdown: (id: string) => Promise<void>;
@@ -103,6 +117,7 @@ function mirrorTheme(theme: AppSettings['theme']): void {
 }
 
 export function AppDataProvider({ children }: { children: React.ReactNode }) {
+  const todayKey = useTodayDateKey();
   const [ready, setReady] = useState(false);
   const [activeTab, setActiveTab] = useState<TabKey>('today');
   const [subjects, setSubjects] = useState<Subject[]>([]);
@@ -205,7 +220,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   }, [isDark]);
 
   const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
-  const streakInfo = useMemo(() => calculateStreaks(dailySummaries, getLocalDateKey()), [dailySummaries]);
+  const streakInfo = useMemo(() => calculateStreaks(dailySummaries, todayKey), [dailySummaries, todayKey]);
 
   const updateSettings = useCallback(
     async (patch: Partial<AppSettings>) => {
@@ -267,24 +282,59 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     [tasks, refreshAfterWrite, settings.dailyGoalMin],
   );
 
-  const postponeTaskToTomorrow = useCallback(
-    async (taskId: string) => {
+  const postponeTaskToDate = useCallback(
+    async (taskId: string, targetDateKey: string, successMessage?: string) => {
       const target = tasks.find((t) => t.id === taskId);
       if (!target) return;
-      const d = new Date();
-      d.setDate(d.getDate() + 1);
       await putOne<StudyTask>(STORES.tasks, {
         ...target,
-        dateKey: getLocalDateKey(d),
+        dateKey: targetDateKey,
         completed: false,
         completedAt: undefined,
         updatedAt: Date.now(),
       });
       await refreshAfterWrite(settings.dailyGoalMin);
-      toast('已顺延至明天待办', 'success');
+      if (successMessage) toast(successMessage, 'success');
     },
     [tasks, refreshAfterWrite, settings.dailyGoalMin, toast],
   );
+
+  const postponeTaskToTomorrow = useCallback(
+    async (taskId: string) => {
+      await postponeTaskToDate(taskId, shiftDateKey(todayKey, 1), '已顺延至明天待办');
+    },
+    [postponeTaskToDate, todayKey],
+  );
+
+  const rolloverYesterdayTasks = useCallback(async (): Promise<number> => {
+    const yesterdayKey = shiftDateKey(todayKey, -1);
+    const pending = findYesterdayPendingTasks(tasks, yesterdayKey, todayKey);
+    if (pending.length === 0) return 0;
+    const updates = buildRolloverUpdates(pending, todayKey);
+    await putMany(STORES.tasks, updates);
+    await refreshAfterWrite(settings.dailyGoalMin);
+    toast(`已将 ${updates.length} 项昨日未完成任务顺延到今天`, 'success');
+    return updates.length;
+  }, [tasks, todayKey, refreshAfterWrite, settings.dailyGoalMin, toast]);
+
+  // 每天首次进入或跨零点时自动补齐每日重复习惯任务（单日仅跑一次）
+  useEffect(() => {
+    if (!ready) return;
+    const syncKey = 'qxb_daily_habits_synced_date';
+    try {
+      if (localStorage.getItem(syncKey) === todayKey) return;
+      localStorage.setItem(syncKey, todayKey);
+    } catch {
+      return;
+    }
+    const toCreate = buildDailyHabitTasksForDate(tasks, todayKey);
+    if (toCreate.length === 0) return;
+    void (async () => {
+      await putMany(STORES.tasks, toCreate);
+      await refreshAfterWrite(settings.dailyGoalMin);
+      toast(`已自动生成 ${toCreate.length} 项每日习惯待办`, 'info');
+    })();
+  }, [ready, todayKey, tasks, refreshAfterWrite, settings.dailyGoalMin, toast]);
 
   const removeTask = useCallback(
     async (taskId: string) => {
@@ -442,6 +492,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   const currentWidgetSnap = useCallback(
     () =>
       buildWidgetSnapshot({
+        todayKey,
         isDark,
         tasks,
         sessions,
@@ -450,7 +501,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         dailyGoalMin: settings.dailyGoalMin,
         streakDays: streakInfo.currentStreak,
       }),
-    [isDark, tasks, sessions, subjects, countdowns, settings.dailyGoalMin, streakInfo.currentStreak],
+    [todayKey, isDark, tasks, sessions, subjects, countdowns, settings.dailyGoalMin, streakInfo.currentStreak],
   );
 
   const syncWidgetNow = useCallback(async () => {
@@ -490,9 +541,13 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       }
     }
     if (launchAction) {
-      setActiveTab('today');
-      launchSeqRef.current += 1;
-      setWidgetLaunchSignal({ type: launchAction.type, seq: launchSeqRef.current });
+      if (launchAction.type === 'start_focus') {
+        setActiveTab('focus');
+      } else {
+        setActiveTab('today');
+        launchSeqRef.current += 1;
+        setWidgetLaunchSignal({ type: launchAction.type, seq: launchSeqRef.current });
+      }
     }
   }, [refreshAfterWrite, settings.dailyGoalMin, toast]);
 
@@ -513,6 +568,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
 
   const value: AppDataContextValue = {
     ready,
+    todayKey,
     activeTab,
     setActiveTab,
     subjects,
@@ -536,7 +592,9 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     removeSubject,
     saveTask,
     toggleTaskComplete,
+    postponeTaskToDate,
     postponeTaskToTomorrow,
+    rolloverYesterdayTasks,
     removeTask,
     saveCountdown,
     removeCountdown,

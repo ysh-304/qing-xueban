@@ -12,6 +12,12 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.Locale;
+
 public final class WidgetStorage {
     private static final String PREFS_NAME = "qingxueban_widget_prefs";
     private static final String KEY_SNAPSHOT = "snapshot_json";
@@ -35,6 +41,47 @@ public final class WidgetStorage {
             return new JSONObject(raw);
         } catch (JSONException e) {
             return null;
+        }
+    }
+
+    public static String getTodayDateKey() {
+        return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+    }
+
+    public static boolean isSnapshotForToday(JSONObject snap) {
+        if (snap == null) return false;
+        String dateKey = snap.optString("dateKey", "");
+        return !dateKey.isEmpty() && dateKey.equals(getTodayDateKey());
+    }
+
+    /** 基于本地日历午夜实时计算倒计时剩余天数，跨零点未开 App 也能准确更新 */
+    public static int computeDaysUntil(String targetDateKey, int fallbackDays) {
+        if (targetDateKey == null || targetDateKey.trim().isEmpty()) {
+            return fallbackDays;
+        }
+        try {
+            SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            sdf.setLenient(false);
+            Date targetDate = sdf.parse(targetDateKey.trim());
+            if (targetDate == null) return fallbackDays;
+
+            Calendar target = Calendar.getInstance();
+            target.setTime(targetDate);
+            target.set(Calendar.HOUR_OF_DAY, 0);
+            target.set(Calendar.MINUTE, 0);
+            target.set(Calendar.SECOND, 0);
+            target.set(Calendar.MILLISECOND, 0);
+
+            Calendar today = Calendar.getInstance();
+            today.set(Calendar.HOUR_OF_DAY, 0);
+            today.set(Calendar.MINUTE, 0);
+            today.set(Calendar.SECOND, 0);
+            today.set(Calendar.MILLISECOND, 0);
+
+            long diffDays = Math.round((target.getTimeInMillis() - today.getTimeInMillis()) / 86_400_000.0);
+            return (int) Math.max(0L, diffDays);
+        } catch (ParseException ignored) {
+            return fallbackDays;
         }
     }
 

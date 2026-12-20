@@ -79,25 +79,31 @@ public class TodoListWidgetProvider extends AppWidgetProvider {
         );
 
         if (snap != null) {
-            int done = snap.optInt("completedTodayTasks", 0);
-            int total = snap.optInt("totalTodayTasks", 0);
-            int focusMin = snap.optInt("todayEffectiveMin", 0);
+            boolean isToday = WidgetStorage.isSnapshotForToday(snap);
+            int done = isToday ? snap.optInt("completedTodayTasks", 0) : 0;
+            int total = isToday ? snap.optInt("totalTodayTasks", 0) : 0;
+            int focusMin = isToday ? snap.optInt("todayEffectiveMin", 0) : 0;
             String cdTitle = snap.optString("countdownTitle", "");
-            int cdDays = snap.optInt("countdownDays", -1);
+            int cdDays = WidgetStorage.computeDaysUntil(
+                snap.optString("countdownTargetDate", ""),
+                snap.optInt("countdownDays", -1)
+            );
 
             String sub;
             if (!cdTitle.isEmpty() && cdDays >= 0) {
-                sub = cdTitle + " " + cdDays + "天 · 已专注 " + focusMin + "分";
+                sub = cdTitle + " " + cdDays + "天 · " + (isToday ? "已专注 " + focusMin + "分" : "新的一天已开启");
+            } else if (!isToday) {
+                sub = "新的一天 · 点击同步今日计划";
             } else {
                 sub = "已完成 " + done + "/" + total + " · 今日专注 " + focusMin + "分";
             }
             views.setTextViewText(R.id.widget_todo_subtitle, sub);
-            JSONArray arr = snap.optJSONArray("tasks");
+            JSONArray arr = isToday ? snap.optJSONArray("tasks") : null;
             boolean empty = arr == null || arr.length() == 0;
-            views.setTextViewText(
-                R.id.widget_todo_empty,
-                empty ? "今天还没有待办，点右上角 + 快速添加" : ""
-            );
+            String emptyText = !isToday
+                ? "新的一天开始了，点击打开同步或添加今日计划"
+                : (empty ? "今天还没有待办，点右上角 + 快速添加" : "");
+            views.setTextViewText(R.id.widget_todo_empty, emptyText);
         } else {
             views.setTextViewText(R.id.widget_todo_subtitle, "打开轻学伴即可同步今日待办");
             views.setTextViewText(R.id.widget_todo_empty, "点击此处打开轻学伴");

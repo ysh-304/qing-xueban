@@ -221,7 +221,8 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         notifManager.resetOngoingCache();
         startAsForeground(notifManager.buildAndMarkOngoing(config, buildStatusText(false, false)));
         wakeScheduler.scheduleFinishAlarm(config.endAtMs, config.isPaused);
-        if (!inForeground && !config.isPaused && FocusGuardSystemHelper.isScreenInteractive(this)) {
+        if (!inForeground && !config.isPaused && (config.strictMode || config.forceLock)
+            && FocusGuardSystemHelper.isScreenInteractive(this)) {
             beginBackgroundGraceTimer(System.currentTimeMillis());
         }
         rescheduleTick();
@@ -234,17 +235,15 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
             lastForegroundedWallMs = eventWallMs > 0L ? eventWallMs : System.currentTimeMillis();
             wakeScheduler.cancelCheckAlarm();
             wakeScheduler.releaseWakeLock();
-            if (leftElapsedAtMs > 0L && alertedThisLeave) {
-                config.distractionTotalMs += Math.max(0L, SystemClock.elapsedRealtime() - leftElapsedAtMs);
-                config.persistStats(this);
-            }
+            settleOngoingDistractionDuration();
             resetLeaveState();
             inAllowedApp = false;
             whitelistTracker.onEnterForeground();
             overlayController.hide();
             notifManager.cancelAlert();
             notifManager.updateOngoingIfChanged(config, buildStatusText(false, false));
-        } else if (!config.isPaused && FocusGuardSystemHelper.isScreenInteractive(this)) {
+        } else if (!config.isPaused && (config.strictMode || config.forceLock)
+            && FocusGuardSystemHelper.isScreenInteractive(this)) {
             FocusWhitelistTracker.PendingLaunch pending = whitelistTracker.consumePendingIfValid(config);
             if (pending != null) {
                 enterAllowedAppFromLaunch(pending.packageName, pending.launchWallMs);
@@ -280,6 +279,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
 
     private void handlePause() {
         if (!isRunning || config == null) return;
+        settleOngoingDistractionDuration();
         config.isPaused = true;
         config.saveActiveState(this);
         resetLeaveState();
@@ -299,7 +299,8 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         config.saveActiveState(this);
         wakeScheduler.scheduleFinishAlarm(config.endAtMs, false);
         notifManager.updateOngoingIfChanged(config, buildStatusText(false, false));
-        if (!inForeground && FocusGuardSystemHelper.isScreenInteractive(this)) {
+        if (!inForeground && (config.strictMode || config.forceLock)
+            && FocusGuardSystemHelper.isScreenInteractive(this)) {
             beginBackgroundGraceTimer(System.currentTimeMillis());
         }
         rescheduleTick();
@@ -308,6 +309,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
     private void handleFinishIfDue() {
         if (!isRunning || config == null || config.isPaused || config.endAtMs <= 0L) return;
         if (System.currentTimeMillis() >= config.endAtMs) {
+            settleOngoingDistractionDuration();
             overlayController.hide();
             notifManager.cancelAlert();
             notifManager.sendCompletionNotification(config);
@@ -453,6 +455,15 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         wakeScheduler.acquireWakeLock(config != null ? config.endAtMs : 0L);
     }
 
+    private void settleOngoingDistractionDuration() {
+        if (config != null && leftElapsedAtMs > 0L && alertedThisLeave) {
+            config.distractionTotalMs += Math.max(0L, SystemClock.elapsedRealtime() - leftElapsedAtMs);
+            config.persistStats(this);
+            leftElapsedAtMs = 0L;
+            alertedThisLeave = false;
+        }
+    }
+
     private void resetLeaveState() {
         leftElapsedAtMs = 0L;
         alertedThisLeave = false;
@@ -463,6 +474,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
     private String buildStatusText(boolean allowMode, boolean leavingMode) {
         if (config == null) return "专注进行中";
         if (config.isPaused) return "已暂停 · " + config.taskTitle;
+        if (!config.strictMode && !config.forceLock) return config.taskTitle;
         if (allowMode) {
             String label = config.getAllowedAppLabel(whitelistTracker.getCurrentPackage());
             return label.isEmpty()
@@ -497,6 +509,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
     }
 
     private void stopGuardCleanly() {
+        settleOngoingDistractionDuration();
         isRunning = false;
         handler.removeCallbacks(tickRunnable);
         whitelistTracker.resetAll();
@@ -523,6 +536,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
     @Override
     public void onUnlockedByPin() {
         if (config != null) {
+            settleOngoingDistractionDuration();
             config.unlockedEarlyByPin = true;
             config.persistStats(this);
         }

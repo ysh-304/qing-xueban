@@ -4,7 +4,9 @@ import {
   calculateFocusScore,
   calculateStreaks,
   computeFocusTiming,
+  computeRecommendedBreakMin,
   escapeCsvCell,
+  getModeLabel,
 } from './dateAndStats';
 import type { DailySummary, ExamCountdown, FocusSession, StudyTask, Subject } from '../types/models';
 import { buildWidgetSnapshot } from './widgetBridge';
@@ -20,6 +22,11 @@ import {
 import { createDefaultSettings, DEFAULT_LOCK_MOTTO } from '../db/defaults';
 import { buildFocusSessionRecord } from './focusSessionBuilder';
 import { buildImportedTasks, buildTaskRecord } from './appDataBuilders';
+import {
+  buildDailyHabitTasksForDate,
+  buildRolloverUpdates,
+  findYesterdayPendingTasks,
+} from './taskRollover';
 
 describe('computeFocusTiming 时间戳防漂移计算', () => {
   it('模拟锁屏跨后台 2 分钟，精确还原经过秒数与剩余秒数', () => {
@@ -218,6 +225,7 @@ describe('buildWidgetSnapshot 桌面小组件快照生成', () => {
     expect(snap.todayEffectiveMin).toBe(30);
     expect(snap.countdownTitle).toBe('期末考试周');
     expect(snap.countdownDays).toBe(10);
+    expect(snap.countdownTargetDate).toBe('2026-12-29');
   });
 });
 
@@ -358,5 +366,93 @@ describe('锁屏激励语、允许应用筛选与默认设置兼容', () => {
     expect(imported[0].title).toBe('整理错题');
     expect(imported[0].subjectId).toBe('other');
     expect(imported[0].sourceTemplateId).toBe('tpl_1');
+  });
+});
+
+describe('v1.8.0 单人自律增强纯函数', () => {
+  it('computeRecommendedBreakMin 正确匹配短档位、长档位与第 4 轮长休息', () => {
+    expect(
+      computeRecommendedBreakMin({
+        mode: 'pomodoro',
+        targetDurationSec: 25 * 60,
+        completedPomodoroRound: 1,
+        shortBreakMin: 5,
+        longBreakMin: 15,
+      }),
+    ).toBe(5);
+    expect(
+      computeRecommendedBreakMin({
+        mode: 'pomodoro',
+        targetDurationSec: 45 * 60,
+        completedPomodoroRound: 1,
+        shortBreakMin: 5,
+        longBreakMin: 15,
+      }),
+    ).toBe(10);
+    expect(
+      computeRecommendedBreakMin({
+        mode: 'pomodoro',
+        targetDurationSec: 25 * 60,
+        completedPomodoroRound: 4,
+        shortBreakMin: 5,
+        longBreakMin: 15,
+      }),
+    ).toBe(15);
+  });
+
+  it('findYesterdayPendingTasks 与 buildRolloverUpdates 正确筛选并顺延昨日未完成', () => {
+    const tasks: StudyTask[] = [
+      { id: 't1', title: '高数错题', subjectId: 'math', dateKey: '2026-12-19', estimatedMinutes: 30, priority: 'high', completed: false, sortOrder: 1, createdAt: 0, updatedAt: 0 },
+      { id: 't2', title: '已完成任务', subjectId: 'math', dateKey: '2026-12-19', estimatedMinutes: 20, priority: 'low', completed: true, sortOrder: 2, createdAt: 0, updatedAt: 0 },
+      { id: 't3', title: '背单词', subjectId: 'eng', dateKey: '2026-12-19', estimatedMinutes: 25, priority: 'medium', completed: false, sortOrder: 3, createdAt: 0, updatedAt: 0 },
+      { id: 't4', title: '背单词', subjectId: 'eng', dateKey: '2026-12-20', estimatedMinutes: 25, priority: 'medium', completed: false, sortOrder: 4, createdAt: 0, updatedAt: 0 },
+    ];
+    const pending = findYesterdayPendingTasks(tasks, '2026-12-19', '2026-12-20');
+    expect(pending.map((t) => t.id)).toEqual(['t1']);
+    const updates = buildRolloverUpdates(pending, '2026-12-20', 9999);
+    expect(updates[0].dateKey).toBe('2026-12-20');
+    expect(updates[0].completed).toBe(false);
+    expect(updates[0].updatedAt).toBe(9999);
+  });
+
+  it('buildDailyHabitTasksForDate 按最新模板补齐今日缺失的每日习惯任务', () => {
+    const tasks: StudyTask[] = [
+      { id: 'h1', title: '晨读英语', subjectId: 'eng', dateKey: '2026-12-18', estimatedMinutes: 20, priority: 'medium', completed: true, repeatDaily: true, sortOrder: 1, createdAt: 1, updatedAt: 10 },
+      { id: 'h2', title: '晨读英语', subjectId: 'eng', dateKey: '2026-12-19', estimatedMinutes: 30, priority: 'high', completed: false, repeatDaily: true, sortOrder: 2, createdAt: 2, updatedAt: 20 },
+      { id: 'h3', title: '刷算法题', subjectId: 'cs', dateKey: '2026-12-19', estimatedMinutes: 45, priority: 'medium', completed: true, repeatDaily: true, sortOrder: 3, createdAt: 3, updatedAt: 30 },
+      { id: 'h4', title: '刷算法题', subjectId: 'cs', dateKey: '2026-12-20', estimatedMinutes: 45, priority: 'medium', completed: false, repeatDaily: true, sortOrder: 4, createdAt: 4, updatedAt: 40 },
+    ];
+    const generated = buildDailyHabitTasksForDate(tasks, '2026-12-20', 5000);
+    expect(generated).toHaveLength(1);
+    expect(generated[0].title).toBe('晨读英语');
+    expect(generated[0].estimatedMinutes).toBe(30);
+    expect(generated[0].priority).toBe('high');
+    expect(generated[0].repeatDaily).toBe(true);
+    expect(generated[0].dateKey).toBe('2026-12-20');
+  });
+
+  it('线下补录模式标签与 CSV 导出正确输出中文', () => {
+    expect(getModeLabel('manual')).toBe('线下补录');
+    const manualSession: FocusSession = {
+      id: 'm1',
+      taskTitleSnapshot: '图书馆自习',
+      subjectId: 'other',
+      dateKey: '2026-12-20',
+      mode: 'manual',
+      targetDurationSec: 3600,
+      effectiveDurationSec: 3600,
+      startedAt: new Date(2026, 11, 20, 14, 0).getTime(),
+      endedAt: new Date(2026, 11, 20, 15, 0).getTime(),
+      pausedTotalSec: 0,
+      strictMode: false,
+      distractionCount: 0,
+      distractionTotalSec: 0,
+      status: 'completed',
+      createdAt: 0,
+      updatedAt: 0,
+    };
+    const csv = buildSessionsCsv([manualSession], new Map());
+    expect(csv).toContain('线下补录');
+    expect(csv).toContain('图书馆自习');
   });
 });

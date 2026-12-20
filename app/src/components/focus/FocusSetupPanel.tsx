@@ -1,15 +1,18 @@
 import { Capacitor } from '@capacitor/core';
 import { BellRing, Grid2x2Check, LockKeyhole, Quote } from 'lucide-react';
 import { SubjectPicker } from '../SubjectPicker';
+import { computeRecommendedBreakMin } from '../../utils/dateAndStats';
 import type { AllowedAppItem, FocusMode, StudyTask, Subject } from '../../types/models';
 import type { FocusGuardPermissions } from '../../utils/focusGuard';
 
 const COUNTDOWN_PRESETS = [15, 30, 45, 60, 90, 120];
+const POMODORO_PRESETS = [25, 45, 50, 60];
 
 interface FocusSetupPanelProps {
   selectedMode: FocusMode;
   pomodoroMin: number;
   pomodoroShortBreakMin: number;
+  pomodoroLongBreakMin: number;
   countdownMin: number;
   todayTasks: StudyTask[];
   subjectMap: Map<string, Subject>;
@@ -44,6 +47,7 @@ export function FocusSetupPanel(props: FocusSetupPanelProps) {
     selectedMode,
     pomodoroMin,
     pomodoroShortBreakMin,
+    pomodoroLongBreakMin,
     countdownMin,
     todayTasks,
     subjectMap,
@@ -63,23 +67,47 @@ export function FocusSetupPanel(props: FocusSetupPanelProps) {
       {selectedMode === 'pomodoro' && (
         <div>
           <div className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
-            番茄钟档位
+            番茄钟档位（支持自定义 1~240 分钟）
           </div>
-          <div className="flex flex-wrap gap-2">
-            {[25, 45, 50, 60].map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => props.onChangePomodoroMin(m)}
-                className={`rounded-xl px-3.5 py-2 text-xs font-semibold tabular-nums transition ${
-                  pomodoroMin === m
-                    ? 'bg-blue-700 text-white'
-                    : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                }`}
-              >
-                {m} + {m >= 45 ? 10 : pomodoroShortBreakMin} 分
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            {POMODORO_PRESETS.map((m) => {
+              const brk = computeRecommendedBreakMin({
+                mode: 'pomodoro',
+                targetDurationSec: m * 60,
+                completedPomodoroRound: 0,
+                shortBreakMin: pomodoroShortBreakMin,
+                longBreakMin: pomodoroLongBreakMin,
+              });
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => props.onChangePomodoroMin(m)}
+                  className={`rounded-xl px-3 py-2 text-xs font-semibold tabular-nums transition ${
+                    pomodoroMin === m
+                      ? 'bg-blue-700 text-white'
+                      : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  {m} + {brk} 分
+                </button>
+              );
+            })}
+            <label className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+              <span>自定义</span>
+              <input
+                type="number"
+                min={1}
+                max={240}
+                value={pomodoroMin}
+                onChange={(e) => {
+                  const val = Math.min(240, Math.max(1, Math.round(Number(e.target.value) || 25)));
+                  props.onChangePomodoroMin(val);
+                }}
+                className="w-12 rounded-md bg-white px-1 py-0.5 text-center text-xs font-semibold tabular-nums text-slate-900 outline-none dark:bg-slate-900 dark:text-slate-100"
+              />
+              <span>分</span>
+            </label>
           </div>
         </div>
       )}
@@ -87,15 +115,15 @@ export function FocusSetupPanel(props: FocusSetupPanelProps) {
       {selectedMode === 'countdown' && (
         <div>
           <div className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
-            倒计时时长
+            倒计时时长（支持自定义 1~240 分钟）
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {COUNTDOWN_PRESETS.map((m) => (
               <button
                 key={m}
                 type="button"
                 onClick={() => props.onChangeCountdownMin(m)}
-                className={`rounded-xl px-3.5 py-2 text-xs font-semibold tabular-nums transition ${
+                className={`rounded-xl px-3 py-2 text-xs font-semibold tabular-nums transition ${
                   countdownMin === m
                     ? 'bg-blue-700 text-white'
                     : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
@@ -104,6 +132,21 @@ export function FocusSetupPanel(props: FocusSetupPanelProps) {
                 {m} 分钟
               </button>
             ))}
+            <label className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+              <span>自定义</span>
+              <input
+                type="number"
+                min={1}
+                max={240}
+                value={countdownMin}
+                onChange={(e) => {
+                  const val = Math.min(240, Math.max(1, Math.round(Number(e.target.value) || 45)));
+                  props.onChangeCountdownMin(val);
+                }}
+                className="w-12 rounded-md bg-white px-1 py-0.5 text-center text-xs font-semibold tabular-nums text-slate-900 outline-none dark:bg-slate-900 dark:text-slate-100"
+              />
+              <span>分</span>
+            </label>
           </div>
         </div>
       )}

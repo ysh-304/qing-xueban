@@ -5,7 +5,7 @@ export type SyncStatus = 'local' | 'pending' | 'synced' | 'conflict';
 export type PeerReviewStatus = 'none' | 'pending' | 'approved' | 'rejected';
 
 /** 计时模式 */
-export type FocusMode = 'pomodoro' | 'stopwatch' | 'countdown' | 'micro5';
+export type FocusMode = 'pomodoro' | 'stopwatch' | 'countdown' | 'micro5' | 'manual';
 
 /** 主题偏好 */
 export type ThemeMode = 'light' | 'dark' | 'system';
@@ -42,6 +42,7 @@ export interface StudyTask {
   priority: 'low' | 'medium' | 'high';
   completed: boolean;
   completedAt?: number;
+  repeatDaily?: boolean;
   sortOrder: number;
   createdAt: number;
   updatedAt: number;
@@ -156,6 +157,7 @@ export interface AppSettings {
   pomodoroFocusMin: number;
   pomodoroShortBreakMin: number;
   pomodoroLongBreakMin: number;
+  customFocusMinutes?: number;
   dailyGoalMin: number;
   strictModeDefault: boolean;
   forceLockDefault?: boolean;
@@ -220,6 +222,7 @@ export interface FocusFinishDraft {
   distractionTotalSec: number;
   status: 'completed' | 'abandoned';
   abandonReason?: string;
+  recommendedBreakMin?: number;
 }
 
 /** 备份文件结构 */

@@ -7,7 +7,8 @@ interface TaskFormModalProps {
   open: boolean;
   editingTask: StudyTask | null;
   defaultMinutes: number;
-  todayKey: string;
+  targetDateKey: string;
+  targetDateLabel: string;
   onClose: () => void;
   onSave: (task: Partial<StudyTask> & { title: string; subjectId: string; dateKey: string }) => Promise<unknown>;
   onRemove: (taskId: string) => Promise<void>;
@@ -18,7 +19,8 @@ export function TaskFormModal({
   open,
   editingTask,
   defaultMinutes,
-  todayKey,
+  targetDateKey,
+  targetDateLabel,
   onClose,
   onSave,
   onRemove,
@@ -30,6 +32,7 @@ export function TaskFormModal({
   const [microStep, setMicroStep] = useState('');
   const [priority, setPriority] = useState<'low' | 'medium' | 'high'>('medium');
   const [note, setNote] = useState('');
+  const [repeatDaily, setRepeatDaily] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -40,6 +43,7 @@ export function TaskFormModal({
       setMicroStep(editingTask.microStep ?? '');
       setPriority(editingTask.priority);
       setNote(editingTask.note ?? '');
+      setRepeatDaily(Boolean(editingTask.repeatDaily));
     } else {
       setTitle('');
       setSubjectId('other');
@@ -47,6 +51,7 @@ export function TaskFormModal({
       setMicroStep('');
       setPriority('medium');
       setNote('');
+      setRepeatDaily(false);
     }
   }, [open, editingTask, defaultMinutes]);
 
@@ -60,21 +65,22 @@ export function TaskFormModal({
       id: editingTask?.id,
       title,
       subjectId,
-      dateKey: todayKey,
+      dateKey: editingTask?.dateKey ?? targetDateKey,
       estimatedMinutes: minutes,
       microStep,
       priority,
       note,
+      repeatDaily,
     });
     onClose();
-    onToast(editingTask ? '任务已更新' : '已加入今日待办', 'success');
+    onToast(editingTask ? '任务已更新' : `已加入${targetDateLabel}待办`, 'success');
   };
 
   return (
     <ModalShell
       open={open}
       onClose={onClose}
-      title={editingTask ? '编辑待办任务' : '新增今日待办'}
+      title={editingTask ? '编辑待办任务' : `新增${targetDateLabel}待办`}
     >
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
         <div>
@@ -152,6 +158,21 @@ export function TaskFormModal({
           />
         </div>
 
+        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700 dark:bg-slate-800/80 dark:text-slate-200">
+          <div>
+            <div className="font-semibold">每日自动重复（习惯任务）</div>
+            <div className="mt-0.5 text-[11px] text-slate-400">
+              每天首次打开轻学伴自动为今日生成该项待办
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={repeatDaily}
+            onChange={(e) => setRepeatDaily(e.target.checked)}
+            className="h-4 w-4 rounded accent-blue-700"
+          />
+        </label>
+
         <div className="flex gap-2.5 pt-1">
           {editingTask && (
             <button
@@ -170,7 +191,7 @@ export function TaskFormModal({
             type="submit"
             className="flex-1 rounded-2xl bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800"
           >
-            {editingTask ? '保存修改' : '加入今日'}
+            {editingTask ? '保存修改' : `加入${targetDateLabel}`}
           </button>
         </div>
       </form>

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Flame, LayoutTemplate, Monitor, Moon, Sparkles, Sun, Tag, Trash2, Users } from 'lucide-react';
+import { Flame, LayoutTemplate, Monitor, Moon, Sun, Tag, Trash2 } from 'lucide-react';
 import { useAppData } from '../context/AppDataContext';
 import { useFocusGuardControls } from '../hooks/useFocusGuardControls';
 import { ModalShell } from '../components/ModalShell';
@@ -235,34 +235,6 @@ export function ProfilePage({
         </div>
       </section>
 
-      <section className="rounded-3xl border border-blue-200/70 bg-gradient-to-br from-blue-50 via-white to-cyan-50 p-4 dark:border-blue-900/50 dark:from-blue-950/30 dark:via-slate-900 dark:to-cyan-950/30">
-        <div className="flex items-center gap-2 text-sm font-bold text-blue-900 dark:text-sky-300">
-          <Users className="h-4.5 w-4.5" />
-          <span>V2 大学生互助自律（规划中）</span>
-        </div>
-        <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-          当前 V1 为单人纯净离线版。后续升级 V2 时将基于现有留痕与自律分模型无缝接入：
-        </p>
-        <div className="mt-2.5 grid grid-cols-2 gap-2 text-[11px] text-slate-700 dark:text-slate-200">
-          <div className="flex items-center gap-1.5 rounded-xl bg-white/80 px-2.5 py-2 dark:bg-slate-800/70">
-            <Sparkles className="h-3.5 w-3.5 text-cyan-600" />
-            1v1 邀请码学习搭子
-          </div>
-          <div className="flex items-center gap-1.5 rounded-xl bg-white/80 px-2.5 py-2 dark:bg-slate-800/70">
-            <Sparkles className="h-3.5 w-3.5 text-cyan-600" />
-            成果照片互相验收
-          </div>
-          <div className="flex items-center gap-1.5 rounded-xl bg-white/80 px-2.5 py-2 dark:bg-slate-800/70">
-            <Sparkles className="h-3.5 w-3.5 text-cyan-600" />
-            3~6 人宿舍备考小队
-          </div>
-          <div className="flex items-center gap-1.5 rounded-xl bg-white/80 px-2.5 py-2 dark:bg-slate-800/70">
-            <Sparkles className="h-3.5 w-3.5 text-cyan-600" />
-            零资金风险趣味契约
-          </div>
-        </div>
-      </section>
-
       <SubjectManagerModal open={subjectModalOpen} onClose={() => setSubjectModalOpen(false)} />
 
       <LockMottoModal
@@ -276,6 +248,7 @@ export function ProfilePage({
         open={allowedAppsModalOpen}
         selected={guard.allowedApps}
         usageStatsGranted={guard.perms.usageStatsGranted}
+        accessibilityGranted={guard.perms.accessibilityGranted}
         onRequestUsageAccess={guard.requestUsageAccess}
         onClose={() => setAllowedAppsModalOpen(false)}
         onSave={guard.saveAllowedApps}

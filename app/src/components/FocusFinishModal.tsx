@@ -80,6 +80,8 @@ export function FocusFinishModal() {
       )
     : 100;
 
+  const breakMin = pendingFinishDraft?.recommendedBreakMin ?? settings.pomodoroShortBreakMin;
+
   return (
     <>
       {/* 5 分钟微任务成功 → 乘胜追击引导 */}
@@ -237,12 +239,12 @@ export function FocusFinishModal() {
                 type="button"
                 onClick={async () => {
                   await commitFinishDraft({ reflection, proofImageId, markTaskCompleted: markDone });
-                  startBreakAfterSession(settings.pomodoroShortBreakMin);
+                  startBreakAfterSession(breakMin);
                 }}
                 className="flex items-center justify-center gap-1.5 rounded-2xl bg-emerald-600 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700 active:scale-[0.99]"
               >
                 <Coffee className="h-4 w-4" />
-                保存并歇 {settings.pomodoroShortBreakMin} 分钟
+                保存并歇 {breakMin} 分钟
               </button>
             </div>
           </div>

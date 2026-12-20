@@ -15,7 +15,7 @@ import {
   persistActiveFocus,
   syncStartNativeGuard,
 } from '../utils/focusSessionBuilder';
-import { computeFocusTiming } from '../utils/dateAndStats';
+import { computeFocusTiming, computeRecommendedBreakMin } from '../utils/dateAndStats';
 import {
   consumeNativeGuardStats,
   generateRandomPin,
@@ -88,6 +88,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
   const lastEventAtRef = useRef<number>(0);
   const completedGuardRef = useRef<string | null>(null);
   const webLeaveTimerRef = useRef<number | null>(null);
+  const pomodoroRoundRef = useRef<number>(0);
 
   useEffect(() => {
     activeRef.current = active;
@@ -135,6 +136,19 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      let completedRound = current.completedPomodoroRound;
+      if (current.mode === 'pomodoro' && timing.isTimeUp) {
+        pomodoroRoundRef.current += 1;
+        completedRound = pomodoroRoundRef.current;
+      }
+      const recommendedBreakMin = computeRecommendedBreakMin({
+        mode: current.mode,
+        targetDurationSec: current.targetDurationSec,
+        completedPomodoroRound: completedRound,
+        shortBreakMin: settings.pomodoroShortBreakMin,
+        longBreakMin: settings.pomodoroLongBreakMin,
+      });
+
       setPendingFinishDraft({
         mode: current.mode,
         taskId: current.taskId,
@@ -149,16 +163,23 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         distractionCount: current.distractionCount,
         distractionTotalSec: Math.round(current.distractionTotalMs / 1000),
         status: 'completed',
+        recommendedBreakMin,
       });
     },
-    [settings.soundEnabled, settings.vibrateEnabled, toast],
+    [
+      settings.soundEnabled,
+      settings.vibrateEnabled,
+      settings.pomodoroShortBreakMin,
+      settings.pomodoroLongBreakMin,
+      toast,
+    ],
   );
 
-  // 冷启动恢复运行中会话时，自动核查并补拉起原生守护服务
+  // 冷启动恢复运行中会话时，自动核查并补拉起原生守护/计时通知服务
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
-    if (!active || !active.isRunning || active.phase !== 'focus') return;
-    if (!active.strictMode && !active.forceLock) return;
+    if (!active || !active.isRunning) return;
+    if (!active.strictMode && !active.forceLock && active.targetDurationSec <= 0) return;
 
     const now = Date.now();
     const timing = computeFocusTiming(active, now);
@@ -367,7 +388,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       setNowMs(now);
       setActive(next);
       setActiveTab('focus');
-      if (strictEnabled || canForceLock) {
+      if (strictEnabled || canForceLock || opts.targetDurationSec > 0) {
         syncStartNativeGuard(
           next,
           opts.targetDurationSec > 0 ? now + opts.targetDurationSec * 1000 : 0,
@@ -398,30 +419,39 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       const now = Date.now();
       completedGuardRef.current = null;
       setPendingFinishDraft(null);
-      setNowMs(now);
-      setActive({
+      const safeMin = Math.max(1, minutes);
+      const breakState: ActiveFocusState = {
         sessionId: generateId('brk'),
         phase: 'break',
         mode: 'pomodoro',
         taskTitle: '短暂休息',
         subjectId: 'other',
-        targetDurationSec: Math.max(1, minutes) * 60,
+        targetDurationSec: safeMin * 60,
         startedAt: now,
         segmentStartedAt: now,
         accumulatedMs: 0,
         pausedTotalMs: 0,
         pauseStartedAt: null,
         strictMode: false,
+        forceLock: false,
         leaveGraceSec: 60,
         distractionCount: 0,
         distractionTotalMs: 0,
         lastLeftAppAt: null,
         isRunning: true,
-        completedPomodoroRound: 0,
-      });
+        completedPomodoroRound: pomodoroRoundRef.current,
+      };
+      setNowMs(now);
+      setActive(breakState);
+      syncStartNativeGuard(
+        breakState,
+        now + safeMin * 60 * 1000,
+        settings.soundEnabled,
+        settings.vibrateEnabled,
+      );
       setActiveTab('focus');
     },
-    [setActiveTab],
+    [setActiveTab, settings.soundEnabled, settings.vibrateEnabled],
   );
 
   const togglePause = useCallback(() => {
@@ -462,6 +492,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     if (!cur) return;
     const now = Date.now();
     if (cur.phase === 'break') {
+      void stopNativeFocusGuard();
       setActive(null);
       return;
     }
@@ -562,8 +593,9 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       distractionCount: m.distractionCount,
       distractionTotalSec: m.distractionTotalSec,
       status: 'completed',
+      recommendedBreakMin: settings.pomodoroShortBreakMin,
     });
-  }, [pendingMicro5]);
+  }, [pendingMicro5, settings.pomodoroShortBreakMin]);
 
   const upgradeMicro5ToFormal = useCallback(
     (mode: 'pomodoro' | 'stopwatch', targetMinutes?: number) => {

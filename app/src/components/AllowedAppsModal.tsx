@@ -22,6 +22,7 @@ interface AllowedAppsModalProps {
   open: boolean;
   selected: AllowedAppItem[];
   usageStatsGranted: boolean;
+  accessibilityGranted?: boolean;
   onRequestUsageAccess: () => Promise<boolean>;
   onClose: () => void;
   onSave: (apps: AllowedAppItem[]) => Promise<void> | void;
@@ -49,6 +50,7 @@ export function AllowedAppsModal({
   open,
   selected,
   usageStatsGranted,
+  accessibilityGranted = false,
   onRequestUsageAccess,
   onClose,
   onSave,
@@ -136,13 +138,13 @@ export function AllowedAppsModal({
   return (
     <ModalShell open={open} onClose={onClose} title="强制锁机允许使用的应用" maxWidthClass="max-w-lg">
       <div className="space-y-3">
-        {/* 原生使用情况权限提示 */}
-        {isNative && !usageStatsGranted && (
+        {/* 原生前台识别权限提示（无障碍或使用情况二选一即可） */}
+        {isNative && !usageStatsGranted && !accessibilityGranted && (
           <div className="flex items-start justify-between gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200">
             <div className="flex items-start gap-2">
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <p className="leading-relaxed">
-                开启「<strong>应用使用情况权限</strong>」后，锁机可自动放行所选应用，切回娱乐 App 自动复锁。
+                开启「<strong>极速窗口守护（无障碍）</strong>」或「<strong>应用使用情况权限</strong>」后，锁机可安全放行所选应用并在退出时复锁。
               </p>
             </div>
             <button

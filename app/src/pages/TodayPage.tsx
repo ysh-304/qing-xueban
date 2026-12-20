@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeftToLine,
   ArrowRight,
   Check,
   Flame,
   LayoutTemplate,
   Play,
   Plus,
+  Repeat,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
@@ -16,11 +18,14 @@ import { CountdownCard } from '../components/today/CountdownCard';
 import { TaskFormModal } from '../components/today/TaskFormModal';
 import { ImportTemplateModal, SaveTemplateModal } from '../components/today/TemplateModals';
 import { Micro5Modal } from '../components/today/Micro5Modal';
-import { formatDateLabel, getLocalDateKey } from '../utils/dateAndStats';
+import { YesterdayRolloverBanner } from '../components/today/YesterdayRolloverBanner';
+import { formatDateLabel, shiftDateKey } from '../utils/dateAndStats';
+import { findYesterdayPendingTasks } from '../utils/taskRollover';
 import type { StudyTask } from '../types/models';
 
 export function TodayPage() {
   const {
+    todayKey,
     subjects,
     subjectMap,
     tasks,
@@ -31,7 +36,9 @@ export function TodayPage() {
     streakInfo,
     saveTask,
     toggleTaskComplete,
+    postponeTaskToDate,
     postponeTaskToTomorrow,
+    rolloverYesterdayTasks,
     removeTask,
     saveCountdown,
     removeCountdown,
@@ -45,13 +52,22 @@ export function TodayPage() {
   } = useAppData();
   const { startFocus } = useFocus();
 
-  const todayKey = getLocalDateKey();
+  const [viewOffset, setViewOffset] = useState<-1 | 0 | 1>(0);
   const [filterSubjectId, setFilterSubjectId] = useState<string>('all');
   const [taskModalOpen, setTaskModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<StudyTask | null>(null);
   const [tplModalOpen, setTplModalOpen] = useState(false);
   const [saveTplOpen, setSaveTplOpen] = useState(false);
   const [microModalOpen, setMicroModalOpen] = useState(false);
+
+  const selectedDateKey = useMemo(() => shiftDateKey(todayKey, viewOffset), [todayKey, viewOffset]);
+  const selectedDateLabel = viewOffset === -1 ? '昨日' : viewOffset === 1 ? '明日' : '今日';
+  const yesterdayKey = useMemo(() => shiftDateKey(todayKey, -1), [todayKey]);
+
+  const yesterdayPending = useMemo(
+    () => findYesterdayPendingTasks(tasks, yesterdayKey, todayKey),
+    [tasks, yesterdayKey, todayKey],
+  );
 
   useEffect(() => {
     if (!widgetLaunchSignal) return;
@@ -68,13 +84,17 @@ export function TodayPage() {
     () => tasks.filter((t) => t.dateKey === todayKey),
     [tasks, todayKey],
   );
+  const viewTasks = useMemo(
+    () => tasks.filter((t) => t.dateKey === selectedDateKey),
+    [tasks, selectedDateKey],
+  );
   const filteredTasks = useMemo(() => {
     const list =
       filterSubjectId === 'all'
-        ? todayTasks
-        : todayTasks.filter((t) => t.subjectId === filterSubjectId);
+        ? viewTasks
+        : viewTasks.filter((t) => t.subjectId === filterSubjectId);
     return list.slice().sort((a, b) => Number(a.completed) - Number(b.completed) || a.sortOrder - b.sortOrder);
-  }, [todayTasks, filterSubjectId]);
+  }, [viewTasks, filterSubjectId]);
 
   const todayEffectiveMin = useMemo(() => {
     const sec = sessions
@@ -192,9 +212,38 @@ export function TodayPage() {
         </span>
       </section>
 
+      {viewOffset === 0 && (
+        <YesterdayRolloverBanner
+          pendingCount={yesterdayPending.length}
+          onRollover={() => void rolloverYesterdayTasks()}
+        />
+      )}
+
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">今日学习清单</h2>
+          <div className="inline-flex rounded-xl bg-slate-200/70 p-0.5 dark:bg-slate-800/80">
+            {([
+              [-1, '昨天'],
+              [0, '今天'],
+              [1, '明天'],
+            ] as Array<[-1 | 0 | 1, string]>).map(([off, label]) => (
+              <button
+                key={off}
+                type="button"
+                onClick={() => {
+                  setViewOffset(off);
+                  setFilterSubjectId('all');
+                }}
+                className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                  viewOffset === off
+                    ? 'bg-white text-blue-800 shadow-sm dark:bg-slate-900 dark:text-sky-300'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -225,10 +274,10 @@ export function TodayPage() {
                 : 'bg-white text-slate-600 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-700'
             }`}
           >
-            全部 ({todayTasks.length})
+            全部 ({viewTasks.length})
           </button>
           {subjects.map((sub) => {
-            const cnt = todayTasks.filter((t) => t.subjectId === sub.id).length;
+            const cnt = viewTasks.filter((t) => t.subjectId === sub.id).length;
             if (cnt === 0 && filterSubjectId !== sub.id) return null;
             const active = filterSubjectId === sub.id;
             return (
@@ -256,7 +305,7 @@ export function TodayPage() {
         {filteredTasks.length === 0 ? (
           <div className="rounded-3xl border border-dashed border-slate-300 bg-white/70 p-8 text-center dark:border-slate-700 dark:bg-slate-900/50">
             <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
-              今天还没有安排任务
+              {selectedDateLabel}还没有安排任务
             </p>
             <p className="mt-1 text-xs text-slate-400">
               可以点右上角「模板」一键导入大学生日常节奏，或直接新建一条待办
@@ -321,6 +370,12 @@ export function TodayPage() {
                             重点
                           </span>
                         )}
+                        {task.repeatDaily && (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-cyan-50 px-1.5 py-0.5 text-[10px] font-medium text-cyan-700 dark:bg-cyan-950/50 dark:text-cyan-300">
+                            <Repeat className="h-2.5 w-2.5" />
+                            每日
+                          </span>
+                        )}
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                         {task.subjectId !== 'other' && sub && (
@@ -344,14 +399,34 @@ export function TodayPage() {
                     <div className="flex shrink-0 items-center gap-1">
                       {!task.completed && (
                         <>
-                          <button
-                            type="button"
-                            onClick={() => void postponeTaskToTomorrow(task.id)}
-                            className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
-                            title="顺延到明天"
-                          >
-                            <ArrowRight className="h-4 w-4" />
-                          </button>
+                          {viewOffset === -1 ? (
+                            <button
+                              type="button"
+                              onClick={() => void postponeTaskToDate(task.id, todayKey, '已移到今天待办')}
+                              className="flex h-8 w-8 items-center justify-center rounded-xl text-amber-600 transition hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/40"
+                              title="移到今天"
+                            >
+                              <ArrowLeftToLine className="h-4 w-4" />
+                            </button>
+                          ) : viewOffset === 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => void postponeTaskToTomorrow(task.id)}
+                              className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+                              title="顺延到明天"
+                            >
+                              <ArrowRight className="h-4 w-4" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void postponeTaskToDate(task.id, todayKey, '已提前到今天待办')}
+                              className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+                              title="提前到今天"
+                            >
+                              <ArrowLeftToLine className="h-4 w-4" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() =>
@@ -376,7 +451,7 @@ export function TodayPage() {
               );
             })}
 
-            {todayTasks.length > 0 && (
+            {viewTasks.length > 0 && viewOffset === 0 && (
               <div className="flex justify-end pt-1">
                 <button
                   type="button"
@@ -395,7 +470,8 @@ export function TodayPage() {
         open={taskModalOpen}
         editingTask={editingTask}
         defaultMinutes={settings.pomodoroFocusMin || 25}
-        todayKey={todayKey}
+        targetDateKey={selectedDateKey}
+        targetDateLabel={selectedDateLabel}
         onClose={() => setTaskModalOpen(false)}
         onSave={saveTask}
         onRemove={removeTask}
@@ -405,7 +481,7 @@ export function TodayPage() {
       <ImportTemplateModal
         open={tplModalOpen}
         templates={templates}
-        todayKey={todayKey}
+        todayKey={selectedDateKey}
         onClose={() => setTplModalOpen(false)}
         onImport={importTemplateToDate}
         onToast={toast}

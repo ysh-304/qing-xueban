@@ -1,4 +1,4 @@
-import { CheckCircle2, Coffee, LockKeyhole, Pause, Play, ShieldAlert, ShieldCheck, Square } from 'lucide-react';
+import { CheckCircle2, Coffee, LockKeyhole, Maximize2, Pause, Play, ShieldAlert, ShieldCheck, Square } from 'lucide-react';
 import { SubjectIcon } from '../SubjectIcon';
 import { formatTimerSeconds, getModeLabel } from '../../utils/dateAndStats';
 import type { ActiveFocusState, FocusMode, Subject } from '../../types/models';
@@ -12,6 +12,7 @@ interface FocusTimerCardProps {
   previewSubtitle: string;
   onStart: () => void;
   onGuardAction: (action: 'pause' | 'finish' | 'abandon') => void;
+  onOpenImmersiveClock?: () => void;
 }
 
 export function FocusTimerCard({
@@ -23,6 +24,7 @@ export function FocusTimerCard({
   previewSubtitle,
   onStart,
   onGuardAction,
+  onOpenImmersiveClock,
 }: FocusTimerCardProps) {
   const ringRadius = 114;
   const circumference = 2 * Math.PI * ringRadius;
@@ -32,6 +34,18 @@ export function FocusTimerCard({
     <section className="relative flex flex-col items-center overflow-hidden rounded-3xl border border-slate-200/80 bg-white px-5 py-7 shadow-sm dark:border-slate-800 dark:bg-slate-900">
       {active?.isRunning && (
         <div className="animate-pulse-ring pointer-events-none absolute top-7 h-[256px] w-[256px] rounded-full bg-blue-500/8 dark:bg-sky-400/10" />
+      )}
+
+      {active && onOpenImmersiveClock && (
+        <button
+          type="button"
+          onClick={onOpenImmersiveClock}
+          className="absolute right-3.5 top-3.5 inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-blue-300 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+          title="全屏 OLED 极简常亮桌钟"
+        >
+          <Maximize2 className="h-3 w-3" />
+          桌钟
+        </button>
       )}
 
       <div className="mb-3 flex items-center gap-2">
