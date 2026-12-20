@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { App as CapApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import { APP_VERSION } from '../constants/version';
 import {
   IGNORED_UPDATE_VERSION_KEY,
@@ -9,6 +11,11 @@ import {
   type RemoteReleaseInfo,
 } from '../utils/updater';
 
+const AUTO_CHECK_COOLDOWN_MS = 60_000;
+
+/**
+ * 应用在线自动更新状态与检测 Hook（冷启动检测、切回前台 60 秒节流复查、手动检测、更新器面板与忽略版本）
+ */
 export function useAppUpdater(
   notify: (msg: string, tone?: 'info' | 'success' | 'warning') => void,
 ) {
@@ -19,10 +26,18 @@ export function useAppUpdater(
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [latestRelease, setLatestRelease] = useState<RemoteReleaseInfo | null>(null);
 
-  // 启动后延迟 1.2 秒静默检查一次 GitHub 新版本推送
-  useEffect(() => {
-    if (!autoUpdateEnabled) return;
-    const timer = window.setTimeout(async () => {
+  const lastAutoCheckAtRef = useRef(0);
+  const autoCheckInFlightRef = useRef(false);
+
+  const runSilentAutoCheck = useCallback(async (force: boolean) => {
+    if (autoCheckInFlightRef.current) return;
+    const now = Date.now();
+    if (!force && now - lastAutoCheckAtRef.current < AUTO_CHECK_COOLDOWN_MS) {
+      return;
+    }
+    lastAutoCheckAtRef.current = now;
+    autoCheckInFlightRef.current = true;
+    try {
       const res = await checkForAppUpdate();
       if (!res.ok) return;
       setLatestRelease(res.info);
@@ -36,9 +51,47 @@ export function useAppUpdater(
           setUpdateModalOpen(true);
         }
       }
-    }, 1200);
+    } finally {
+      autoCheckInFlightRef.current = false;
+    }
+  }, []);
+
+  // 冷启动延迟 800ms 静默并发检测一次新版本
+  useEffect(() => {
+    if (!autoUpdateEnabled) return;
+    const timer = window.setTimeout(() => {
+      void runSilentAutoCheck(true);
+    }, 800);
     return () => window.clearTimeout(timer);
-  }, [autoUpdateEnabled]);
+  }, [autoUpdateEnabled, runSilentAutoCheck]);
+
+  // App 从后台切回前台（或网页切回可见）时自动静默复查（带 60 秒节流）
+  useEffect(() => {
+    if (!autoUpdateEnabled) return;
+    if (Capacitor.isNativePlatform()) {
+      const listenerPromise = CapApp.addListener(
+        'appStateChange',
+        ({ isActive }) => {
+          if (isActive) {
+            void runSilentAutoCheck(false);
+          }
+        },
+      );
+      return () => {
+        listenerPromise.then((handle) => handle.remove()).catch(() => {});
+      };
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void runSilentAutoCheck(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [autoUpdateEnabled, runSilentAutoCheck]);
 
   const toggleAutoUpdate = useCallback(
     (nextEnabled: boolean) => {
@@ -55,7 +108,7 @@ export function useAppUpdater(
   );
 
   const openUpdaterPanel = useCallback(async () => {
-    if (latestRelease) {
+    if (latestRelease && latestRelease.hasUpdate) {
       setUpdateModalOpen(true);
       return;
     }

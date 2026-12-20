@@ -238,11 +238,16 @@ describe('应用内自动更新工具函数', () => {
   });
 
   it('构建包含加速镜像与官方直链的多线路候选地址', () => {
-    const raw = 'https://github.com/ysh-304/qing-xueban/releases/download/v1.2.0/QingXueBan-v1.2.0.apk';
+    const raw = 'https://github.com/ysh-304/qing-xueban/releases/download/v1.9.0/QingXueBan-v1.9.0.apk';
     const list = buildApkCandidateUrls(raw);
-    expect(list.length).toBeGreaterThanOrEqual(3);
+    expect(list.length).toBe(5);
     expect(list[list.length - 1]).toBe(raw);
-    expect(list.some((u) => u.includes('ghfast.top'))).toBe(true);
+    expect(list.some((u) => u.includes('edgeone.gh-proxy.org'))).toBe(true);
+    expect(list.some((u) => u.includes('gh-proxy.org'))).toBe(true);
+    expect(list.some((u) => u.includes('gh-proxy.com'))).toBe(true);
+    expect(list.some((u) => u.includes('hk.gh-proxy.org'))).toBe(true);
+    expect(list.some((u) => u.includes('ghfast.top'))).toBe(false);
+    expect(list.some((u) => u.includes('ghproxy.net'))).toBe(false);
   });
 });
 

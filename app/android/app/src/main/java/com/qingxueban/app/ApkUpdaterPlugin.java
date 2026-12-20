@@ -25,6 +25,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 import org.json.JSONException;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -32,6 +33,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -41,12 +43,14 @@ import java.util.concurrent.Executors;
 public class ApkUpdaterPlugin extends Plugin {
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService checkExecutor = Executors.newCachedThreadPool();
     private String pendingApkPath = null;
 
     @Override
     protected void handleOnDestroy() {
         super.handleOnDestroy();
         executor.shutdownNow();
+        checkExecutor.shutdownNow();
     }
 
     private String sanitizeFileName(String raw) {
@@ -65,6 +69,38 @@ public class ApkUpdaterPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("granted", hasInstallPermission(getContext()));
         call.resolve(ret);
+    }
+
+    /**
+     * 原生并发文本请求（绕过 WebView CORS 限制，支持多源并发检测更新清单）
+     */
+    @PluginMethod
+    public void fetchText(PluginCall call) {
+        String urlStr = call.getString("url", "");
+        if (urlStr == null || urlStr.trim().isEmpty()) {
+            call.reject("缺少请求地址");
+            return;
+        }
+        String trimmedUrl = urlStr.trim();
+        if (!trimmedUrl.startsWith("https://") && !trimmedUrl.startsWith("http://")) {
+            call.reject("仅支持 HTTP/HTTPS 地址");
+            return;
+        }
+        int rawTimeout = call.getInt("timeoutMs", 5000);
+        int timeoutMs = Math.max(1500, Math.min(12000, rawTimeout));
+
+        checkExecutor.execute(() -> {
+            try {
+                String body = fetchSingleUrlText(trimmedUrl, timeoutMs);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("status", 200);
+                ret.put("body", body);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+            }
+        });
     }
 
     @PluginMethod
@@ -299,6 +335,71 @@ public class ApkUpdaterPlugin extends Plugin {
         ctx.startActivity(intent);
     }
 
+    private String fetchSingleUrlText(String urlStr, int timeoutMs) throws Exception {
+        String currentUrl = urlStr;
+        HttpURLConnection conn = null;
+        int redirects = 0;
+
+        while (redirects < 5) {
+            URL url = new URL(currentUrl);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setUseCaches(false);
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestProperty("User-Agent", "QingXueBan-Android-Updater/1.9");
+            conn.setRequestProperty("Accept", "application/json,*/*");
+            conn.setRequestProperty("Cache-Control", "no-cache");
+            conn.setRequestProperty("Pragma", "no-cache");
+            conn.connect();
+
+            int code = conn.getResponseCode();
+            if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                code == HttpURLConnection.HTTP_SEE_OTHER ||
+                code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.isEmpty()) {
+                    throw new Exception("重定向地址为空");
+                }
+                currentUrl = new URL(url, loc).toString();
+                redirects++;
+                continue;
+            }
+            if (code != HttpURLConnection.HTTP_OK) {
+                conn.disconnect();
+                throw new Exception("HTTP " + code);
+            }
+            break;
+        }
+
+        if (redirects >= 5) {
+            throw new Exception("重定向次数过多");
+        }
+        if (conn == null) {
+            throw new Exception("网络连接未能建立");
+        }
+
+        final int maxBytes = 262144; // 256 KB
+        try (InputStream in = conn.getInputStream();
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                total += n;
+                if (total > maxBytes) {
+                    throw new Exception("响应体积超出上限");
+                }
+                out.write(buf, 0, n);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
     private void downloadSingleUrl(String urlStr, File outFile, int nodeIdx, int totalNodes) throws Exception {
         String currentUrl = urlStr;
         HttpURLConnection conn = null;
@@ -308,10 +409,12 @@ public class ApkUpdaterPlugin extends Plugin {
             URL url = new URL(currentUrl);
             conn = (HttpURLConnection) url.openConnection();
             conn.setInstanceFollowRedirects(false);
+            conn.setUseCaches(false);
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(20000);
-            conn.setRequestProperty("User-Agent", "QingXueBan-Android-Updater/1.2");
+            conn.setRequestProperty("User-Agent", "QingXueBan-Android-Updater/1.9");
             conn.setRequestProperty("Accept", "application/octet-stream,*/*");
+            conn.setRequestProperty("Cache-Control", "no-cache");
             conn.connect();
 
             int code = conn.getResponseCode();
