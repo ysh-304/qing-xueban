@@ -6,6 +6,7 @@ import {
   getIsoWeekKey,
   getWeekDateKeys,
   normalizeServerUrl,
+  shouldEnforceCoopLock,
   toWebSocketUrl,
 } from './multiplayerApi';
 import { decodeTemplateShareCode, encodeTemplateShareCode } from './templateShareCode';
@@ -162,5 +163,14 @@ describe('多人共学模式单人默认隔离与工具函数', () => {
     expect(stats.todayScore).toBe(91);
     expect(stats.todayTasksDone).toBe(1);
     expect(stats.streakDays).toBe(4);
+  });
+
+  it('双人定向联锁判定覆盖单人/1人/2人/3人/休息/非锁机全部边界', () => {
+    expect(shouldEnforceCoopLock({ enabled: false, memberCount: 3, forceLock: true, phase: 'focus' })).toBe(false);
+    expect(shouldEnforceCoopLock({ enabled: true, memberCount: 1, forceLock: true, phase: 'focus' })).toBe(false);
+    expect(shouldEnforceCoopLock({ enabled: true, memberCount: 2, forceLock: false, phase: 'focus' })).toBe(false);
+    expect(shouldEnforceCoopLock({ enabled: true, memberCount: 3, forceLock: true, phase: 'break' })).toBe(false);
+    expect(shouldEnforceCoopLock({ enabled: true, memberCount: 2, forceLock: true, phase: 'focus' })).toBe(true);
+    expect(shouldEnforceCoopLock({ enabled: true, memberCount: 6, forceLock: true, phase: 'focus' })).toBe(true);
   });
 });

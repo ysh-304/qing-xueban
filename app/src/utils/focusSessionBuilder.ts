@@ -43,6 +43,7 @@ export function syncStartNativeGuard(
     endAtMs,
     strictMode: state.strictMode,
     forceLock: Boolean(state.forceLock),
+    coopLockRequired: Boolean(state.coopLockRequired),
     leaveGraceSec: state.leaveGraceSec,
     lockPin: state.activeLockPin ?? '',
     pinMode: pinModeOverride ?? state.activeLockPinMode ?? 'custom',

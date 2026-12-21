@@ -4,6 +4,10 @@ export type PresenceStatus = 'idle' | 'focusing' | 'paused' | 'break';
 
 export type InteractionKind = 'nudge' | 'cheer' | 'coffee';
 
+export type UnlockAction = 'pause' | 'finish' | 'abandon';
+
+export type UnlockRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled' | 'expired';
+
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
 
 export interface MultiplayerUser {
@@ -23,6 +27,9 @@ export interface MemberPresence {
   targetDurationSec: number;
   strictMode: boolean;
   forceLock: boolean;
+  forceLockEnabled: boolean;
+  leaveGraceSec: number;
+  allowedAppNames: string[];
   todayMinutes: number;
   todayScore: number;
   todayTasksDone: number;
@@ -96,6 +103,9 @@ export interface PresenceReportPayload {
   targetDurationSec: number;
   strictMode: boolean;
   forceLock: boolean;
+  forceLockEnabled: boolean;
+  leaveGraceSec: number;
+  allowedAppNames: string[];
   todayMinutes: number;
   todayScore: number;
   todayTasksDone: number;
@@ -104,9 +114,28 @@ export interface PresenceReportPayload {
   streakDays: number;
 }
 
+export interface UnlockRequest {
+  id: string;
+  roomCode: string;
+  requesterId: string;
+  requesterNickname: string;
+  requesterAvatarColor: string;
+  targetUserId: string;
+  targetNickname: string;
+  action: UnlockAction;
+  sessionId: string;
+  reason: string;
+  status: UnlockRequestStatus;
+  createdAt: number;
+  expiresAt: number;
+  resolvedAt: number | null;
+}
+
 export type WsServerMessage =
   | { type: 'connected'; serverTime: number }
   | { type: 'pong'; serverTime: number }
   | { type: 'room_snapshot'; snapshot: RoomSnapshot }
   | { type: 'interaction'; interaction: RoomInteraction }
+  | { type: 'unlock_request'; request: UnlockRequest }
+  | { type: 'unlock_resolved'; request: UnlockRequest }
   | { type: 'kicked'; roomCode: string };

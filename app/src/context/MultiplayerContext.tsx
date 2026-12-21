@@ -8,11 +8,15 @@ import type {
   MultiplayerUser,
   PresenceReportPayload,
   RoomSnapshot,
+  UnlockAction,
+  UnlockRequest,
 } from '../types/multiplayer';
 import { playFocusChime, triggerHaptic } from '../utils/feedback';
 import {
+  cancelUnlockRequest,
   computeLocalStudyStats,
   createRoom,
+  createUnlockRequest,
   deleteRoomTemplate,
   fetchMe,
   joinRoom,
@@ -23,8 +27,10 @@ import {
   pingServer,
   pushPresence,
   registerProfile,
+  respondUnlockRequest,
   sendInteraction,
   shareRoomTemplate,
+  shouldEnforceCoopLock,
   updateProfile,
   updateRoom,
 } from '../utils/multiplayerApi';
@@ -63,6 +69,21 @@ interface MultiplayerContextValue {
   snapshot: RoomSnapshot | null;
   unreadCount: number;
   onlineMemberCount: number;
+  coopLockAvailable: boolean;
+  coopLockActive: boolean;
+  unlockRequests: UnlockRequest[];
+  incomingUnlockRequests: UnlockRequest[];
+  outgoingUnlockRequest: UnlockRequest | null;
+  approvedUnlockRequest: UnlockRequest | null;
+  consumeApprovedUnlock: (requestId: string) => void;
+  requestCoopUnlock: (params: {
+    targetUserId: string;
+    action: UnlockAction;
+    sessionId: string;
+    reason?: string;
+  }) => Promise<boolean>;
+  respondCoopUnlock: (requestId: string, decision: 'approve' | 'reject') => Promise<boolean>;
+  cancelCoopUnlock: (requestId: string) => Promise<boolean>;
   testConnection: (rawUrl: string) => Promise<boolean>;
   setupProfile: (rawUrl: string, nickname: string, avatarColor: string) => Promise<boolean>;
   renameProfile: (nickname: string, avatarColor?: string) => Promise<boolean>;
@@ -98,7 +119,7 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
     updateSettings,
     toast,
   } = useAppData();
-  const { active } = useFocus();
+  const { active, setActiveCoopLockRequired } = useFocus();
 
   const enabled = Boolean(settings.multiplayerEnabled);
   const serverUrl = settings.multiplayerServerUrl ?? '';
@@ -109,6 +130,8 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
   const [errorText, setErrorText] = useState('');
   const [user, setUser] = useState<MultiplayerUser | null>(null);
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
+  const [unlockRequests, setUnlockRequests] = useState<UnlockRequest[]>([]);
+  const [consumedApprovedIds, setConsumedApprovedIds] = useState<string[]>([]);
   const [lastReadTs, setLastReadTs] = useState<number>(() => readLastReadTs());
 
   const wsRef = useRef<MultiplayerWsClient | null>(null);
@@ -153,6 +176,13 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
       dailySummaries,
       streakDays: streakInfo.currentStreak,
     });
+    const ruleAllowedNames = (
+      active?.forceLock ? active.allowedApps ?? [] : settings.focusAllowedApps ?? []
+    )
+      .map((a) => a.appName?.trim())
+      .filter((s): s is string => Boolean(s));
+    const leaveGraceSec = active?.leaveGraceSec ?? settings.leaveGraceSec ?? 20;
+    const forceLockEnabled = Boolean(active ? active.forceLock : settings.forceLockDefault);
     if (!active) {
       return {
         status: 'idle',
@@ -163,6 +193,9 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
         targetDurationSec: 0,
         strictMode: false,
         forceLock: false,
+        forceLockEnabled,
+        leaveGraceSec,
+        allowedAppNames: ruleAllowedNames,
         ...stats,
       };
     }
@@ -178,9 +211,23 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
       targetDurationSec: active.targetDurationSec,
       strictMode: active.strictMode,
       forceLock: Boolean(active.forceLock),
+      forceLockEnabled,
+      leaveGraceSec,
+      allowedAppNames: ruleAllowedNames,
       ...stats,
     };
-  }, [active, dailySummaries, sessions, streakInfo.currentStreak, subjectMap, tasks, todayKey]);
+  }, [
+    active,
+    dailySummaries,
+    sessions,
+    settings.focusAllowedApps,
+    settings.forceLockDefault,
+    settings.leaveGraceSec,
+    streakInfo.currentStreak,
+    subjectMap,
+    tasks,
+    todayKey,
+  ]);
 
   const sendPresenceNow = useCallback(
     async (force = false) => {
@@ -206,6 +253,7 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
       const me = await fetchMe(serverUrl, token);
       setUser(me.user);
       setSnapshot(me.snapshot);
+      setUnlockRequests(Array.isArray(me.unlockRequests) ? me.unlockRequests : []);
       if (me.snapshot?.room.code !== settings.multiplayerRoomCode) {
         await updateSettingsRef.current({ multiplayerRoomCode: me.snapshot?.room.code ?? '' });
       }
@@ -237,6 +285,7 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
       if (!enabled) {
         setSnapshot(null);
         setUser(null);
+        setUnlockRequests([]);
         setErrorText('');
       }
       return;
@@ -255,8 +304,34 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
           setErrorText('');
         } else if (msg.type === 'kicked') {
           setSnapshot(null);
+          setUnlockRequests([]);
           void updateSettingsRef.current({ multiplayerRoomCode: '' });
           toastRef.current(`你已被队长移出小队 ${msg.roomCode}`, 'warning');
+        } else if (msg.type === 'unlock_request') {
+          const req = msg.request;
+          setUnlockRequests((prev) => [req, ...prev.filter((item) => item.id !== req.id)]);
+          const myId = userRef.current?.id;
+          if (req.targetUserId === myId && req.status === 'pending') {
+            playFocusChime(soundRef.current);
+            triggerHaptic(vibrateRef.current, [140, 80, 140]);
+            toastRef.current(`${req.requesterNickname} 邀请你输入密码协助解锁`, 'warning');
+          }
+        } else if (msg.type === 'unlock_resolved') {
+          const req = msg.request;
+          setUnlockRequests((prev) => {
+            const exists = prev.some((item) => item.id === req.id);
+            return exists ? prev.map((item) => (item.id === req.id ? req : item)) : [req, ...prev];
+          });
+          const myId = userRef.current?.id;
+          if (req.requesterId === myId) {
+            if (req.status === 'approved') {
+              playFocusChime(soundRef.current);
+              triggerHaptic(vibrateRef.current, [80, 60, 120]);
+              toastRef.current(`${req.targetNickname} 已输密码同意解锁`, 'success');
+            } else if (req.status === 'rejected') {
+              toastRef.current(`${req.targetNickname} 暂未同意本次解锁，请继续专注`, 'warning');
+            }
+          }
         } else if (msg.type === 'interaction') {
           const act = msg.interaction;
           const myId = userRef.current?.id;
@@ -538,20 +613,140 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
     wsRef.current?.disconnect();
     setUser(null);
     setSnapshot(null);
+    setUnlockRequests([]);
     setErrorText('');
     await updateSettings({ multiplayerToken: '', multiplayerRoomCode: '' });
     toast('已断开当前共学档案，可重新连接其他服务器', 'info');
   }, [toast, updateSettings]);
 
+  const requestCoopUnlock = useCallback(
+    async (params: {
+      targetUserId: string;
+      action: UnlockAction;
+      sessionId: string;
+      reason?: string;
+    }): Promise<boolean> => {
+      if (!serverUrl || !token || !snapshot) return false;
+      try {
+        const res = await createUnlockRequest(serverUrl, token, snapshot.room.code, params);
+        setUnlockRequests((prev) => [
+          res.request,
+          ...prev
+            .map((it) =>
+              it.requesterId === res.request.requesterId && it.status === 'pending' && it.id !== res.request.id
+                ? { ...it, status: 'cancelled' as const }
+                : it,
+            )
+            .filter((it) => it.id !== res.request.id),
+        ]);
+        toast(`已向「${res.request.targetNickname}」发送定向解锁申请`, 'success');
+        return true;
+      } catch (err) {
+        toast(err instanceof Error ? err.message : '发起解锁申请失败', 'warning');
+        return false;
+      }
+    },
+    [serverUrl, snapshot, token, toast],
+  );
+
+  const respondCoopUnlock = useCallback(
+    async (requestId: string, decision: 'approve' | 'reject'): Promise<boolean> => {
+      if (!serverUrl || !token || !snapshot) return false;
+      try {
+        const res = await respondUnlockRequest(serverUrl, token, snapshot.room.code, requestId, decision);
+        setUnlockRequests((prev) => prev.map((it) => (it.id === requestId ? res.request : it)));
+        toast(decision === 'approve' ? '已输入密码协助队友解锁' : '已拒绝该解锁申请', 'info');
+        return true;
+      } catch (err) {
+        toast(err instanceof Error ? err.message : '审批失败', 'warning');
+        return false;
+      }
+    },
+    [serverUrl, snapshot, token, toast],
+  );
+
+  const cancelCoopUnlock = useCallback(
+    async (requestId: string): Promise<boolean> => {
+      if (!serverUrl || !token || !snapshot) return false;
+      try {
+        const res = await cancelUnlockRequest(serverUrl, token, snapshot.room.code, requestId);
+        setUnlockRequests((prev) => prev.map((it) => (it.id === requestId ? res.request : it)));
+        toast('已撤回本次解锁申请', 'info');
+        return true;
+      } catch (err) {
+        toast(err instanceof Error ? err.message : '撤回失败', 'warning');
+        return false;
+      }
+    },
+    [serverUrl, snapshot, token, toast],
+  );
+
+  const consumeApprovedUnlock = useCallback((requestId: string) => {
+    setConsumedApprovedIds((prev) => (prev.includes(requestId) ? prev : [...prev, requestId]));
+  }, []);
+
+  // 防死锁保护：若运行中因他人全部退队导致人数跌至 < 2，自动解除本地与原生联锁标记
+  useEffect(() => {
+    if (!active?.coopLockRequired || !snapshot) return;
+    if (snapshot.members.length < 2) {
+      setActiveCoopLockRequired(false);
+      toast('小队当前少于 2 人，已自动切换为单人密码解锁', 'info');
+    }
+  }, [active?.coopLockRequired, setActiveCoopLockRequired, snapshot, toast]);
+
+  const coopLockAvailable = Boolean(enabled && (snapshot?.members.length ?? 0) >= 2);
+  const coopLockActive = Boolean(
+    active &&
+      active.coopLockRequired &&
+      shouldEnforceCoopLock({
+        enabled,
+        memberCount: snapshot?.members.length ?? 0,
+        forceLock: Boolean(active.forceLock),
+        phase: active.phase,
+      }),
+  );
+
+  const incomingUnlockRequests = useMemo(() => {
+    if (!user) return [];
+    const now = Date.now();
+    return unlockRequests.filter(
+      (r) => r.targetUserId === user.id && r.status === 'pending' && r.expiresAt > now,
+    );
+  }, [unlockRequests, user]);
+
+  const outgoingUnlockRequest = useMemo(() => {
+    if (!user) return null;
+    const now = Date.now();
+    return (
+      unlockRequests.find(
+        (r) => r.requesterId === user.id && r.status === 'pending' && r.expiresAt > now,
+      ) ?? null
+    );
+  }, [unlockRequests, user]);
+
+  const approvedUnlockRequest = useMemo(() => {
+    if (!user || !active) return null;
+    return (
+      unlockRequests.find(
+        (r) =>
+          r.requesterId === user.id &&
+          r.sessionId === active.sessionId &&
+          r.status === 'approved' &&
+          !consumedApprovedIds.includes(r.id),
+      ) ?? null
+    );
+  }, [active, consumedApprovedIds, unlockRequests, user]);
+
   const unreadCount = useMemo(() => {
     if (!enabled || !snapshot || !user) return 0;
-    return snapshot.interactions.filter(
+    const msgCount = snapshot.interactions.filter(
       (it) =>
         it.fromUserId !== user.id &&
         (!it.toUserId || it.toUserId === user.id) &&
         it.createdAt > lastReadTs,
     ).length;
-  }, [enabled, lastReadTs, snapshot, user]);
+    return msgCount + incomingUnlockRequests.length;
+  }, [enabled, incomingUnlockRequests.length, lastReadTs, snapshot, user]);
 
   const onlineMemberCount = useMemo(
     () => (snapshot ? snapshot.members.filter((m) => m.online).length : 0),
@@ -569,6 +764,16 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
     snapshot,
     unreadCount,
     onlineMemberCount,
+    coopLockAvailable,
+    coopLockActive,
+    unlockRequests,
+    incomingUnlockRequests,
+    outgoingUnlockRequest,
+    approvedUnlockRequest,
+    consumeApprovedUnlock,
+    requestCoopUnlock,
+    respondCoopUnlock,
+    cancelCoopUnlock,
     testConnection,
     setupProfile,
     renameProfile,

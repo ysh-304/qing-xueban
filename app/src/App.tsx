@@ -7,6 +7,7 @@ import { BottomNav } from './components/BottomNav';
 import { FloatingFocusPill } from './components/FloatingFocusPill';
 import { FocusFinishModal } from './components/FocusFinishModal';
 import { UpdateModal } from './components/UpdateModal';
+import { CoopApprovalBanner } from './components/multiplayer/CoopApprovalBanner';
 import { useAppUpdater } from './hooks/useAppUpdater';
 import { TodayPage } from './pages/TodayPage';
 import { FocusPage } from './pages/FocusPage';
@@ -38,6 +39,7 @@ function AppShell() {
   return (
     <div className="min-h-screen bg-[#F5F7FB] pt-safe text-slate-900 dark:bg-[#0F172A] dark:text-slate-100">
       <FloatingFocusPill />
+      <CoopApprovalBanner />
       <main className="mx-auto max-w-2xl px-4 pb-24 pt-3">
         {activeTab === 'today' && <TodayPage />}
         {activeTab === 'focus' && <FocusPage />}

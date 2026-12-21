@@ -29,6 +29,7 @@ public class FocusLockOverlayController {
     public interface Listener {
         void onReturnToApp();
         void onUnlockedByPin();
+        void onRequestCoopUnlock();
         void onLaunchAllowedApp(String packageName);
     }
 
@@ -38,6 +39,8 @@ public class FocusLockOverlayController {
 
     private FrameLayout overlayRoot;
     private TextView countdownText;
+    private TextView ruleHintText;
+    private TextView openPinBtn;
     private TextView pinDisplay;
     private TextView pinError;
     private View mainPanel;
@@ -78,6 +81,30 @@ public class FocusLockOverlayController {
     public void updateCountdown(String remainText) {
         if (countdownText != null) {
             countdownText.setText(remainText);
+        }
+    }
+
+    public void updateCoopLockMode(boolean required) {
+        if (activeConfig != null) {
+            activeConfig.coopLockRequired = required;
+        }
+        applyCoopLockUi(required);
+    }
+
+    private void applyCoopLockUi(boolean required) {
+        if (ruleHintText != null) {
+            ruleHintText.setText(
+                required
+                    ? "共学双人联锁保护中 · 需本人与指定队友各输密码\n不支持指纹与面容 · 倒计时结束自动解锁"
+                    : "仅支持纯数字密码解锁 · 禁用指纹与面容\n倒计时结束将自动解锁"
+            );
+        }
+        if (openPinBtn != null) {
+            openPinBtn.setText(required ? "申请队友联锁解锁" : "输入密码提前解除锁机");
+        }
+        if (required && pinPanel != null && mainPanel != null) {
+            pinPanel.setVisibility(View.GONE);
+            mainPanel.setVisibility(View.VISIBLE);
         }
     }
 
@@ -148,6 +175,8 @@ public class FocusLockOverlayController {
         }
         overlayRoot = null;
         countdownText = null;
+        ruleHintText = null;
+        openPinBtn = null;
         pinDisplay = null;
         pinError = null;
         mainPanel = null;
@@ -159,6 +188,8 @@ public class FocusLockOverlayController {
         TextView tvMotto = content.findViewById(R.id.lock_motto_text);
         TextView tvTitle = content.findViewById(R.id.lock_task_title);
         countdownText = content.findViewById(R.id.lock_countdown_text);
+        ruleHintText = content.findViewById(R.id.lock_rule_hint);
+        openPinBtn = content.findViewById(R.id.lock_btn_open_pin);
         mainPanel = content.findViewById(R.id.lock_main_panel);
         pinPanel = content.findViewById(R.id.lock_pin_panel);
         TextView tvPinHint = content.findViewById(R.id.lock_pin_hint);
@@ -181,13 +212,20 @@ public class FocusLockOverlayController {
         refreshPinDisplay();
 
         content.findViewById(R.id.lock_btn_back_app).setOnClickListener(v -> listener.onReturnToApp());
-        content.findViewById(R.id.lock_btn_open_pin).setOnClickListener(v -> {
-            pinInput.setLength(0);
-            pinError.setText("");
-            refreshPinDisplay();
-            mainPanel.setVisibility(View.GONE);
-            pinPanel.setVisibility(View.VISIBLE);
-        });
+        applyCoopLockUi(config.coopLockRequired);
+        if (openPinBtn != null) {
+            openPinBtn.setOnClickListener(v -> {
+                if (activeConfig != null && activeConfig.coopLockRequired) {
+                    listener.onRequestCoopUnlock();
+                    return;
+                }
+                pinInput.setLength(0);
+                pinError.setText("");
+                refreshPinDisplay();
+                mainPanel.setVisibility(View.GONE);
+                pinPanel.setVisibility(View.VISIBLE);
+            });
+        }
         content.findViewById(R.id.lock_pin_cancel).setOnClickListener(v -> {
             pinPanel.setVisibility(View.GONE);
             mainPanel.setVisibility(View.VISIBLE);

@@ -198,4 +198,124 @@ describe('轻学伴多人共学服务端端到端测试', () => {
     wsA.close();
     await new Promise((resolve) => wsA.once('close', resolve));
   });
+
+  it('3 人小队透明展示可用应用与切屏提醒，且解锁邀请严格定向仅送达指定队友', async () => {
+    const a = (await reqJson('/api/auth/register', { method: 'POST', body: { nickname: '甲同学' } })).data;
+    const b = (await reqJson('/api/auth/register', { method: 'POST', body: { nickname: '乙同学' } })).data;
+    const c = (await reqJson('/api/auth/register', { method: 'POST', body: { nickname: '丙同学' } })).data;
+
+    const created = await reqJson('/api/rooms', {
+      method: 'POST',
+      token: a.token,
+      body: { name: '三人互监小队', maxMembers: 4, weeklyGoalMin: 600 },
+    });
+    const code = created.data.snapshot.room.code;
+    await reqJson('/api/rooms/join', { method: 'POST', token: b.token, body: { code } });
+    await reqJson('/api/rooms/join', { method: 'POST', token: c.token, body: { code } });
+
+    // 上报规则透明字段
+    await reqJson('/api/presence', {
+      method: 'POST',
+      token: b.token,
+      body: {
+        status: 'focusing',
+        taskTitle: '考研英语',
+        strictMode: true,
+        forceLock: true,
+        forceLockEnabled: true,
+        leaveGraceSec: 5,
+        allowedAppNames: ['欧路词典', 'Notion', '欧路词典'],
+        todayMinutes: 40,
+      },
+    });
+    const meA = await reqJson('/api/me', { token: a.token });
+    const memberB = meA.data.snapshot.members.find((m) => m.userId === b.user.id);
+    assert.equal(memberB.presence.leaveGraceSec, 5);
+    assert.equal(memberB.presence.forceLockEnabled, true);
+    assert.deepEqual(memberB.presence.allowedAppNames, ['欧路词典', 'Notion']);
+
+    const wsA = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(a.token)}`);
+    const wsB = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(b.token)}`);
+    const wsC = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(c.token)}`);
+    await Promise.all([
+      new Promise((r) => wsA.once('open', r)),
+      new Promise((r) => wsB.once('open', r)),
+      new Promise((r) => wsC.once('open', r)),
+    ]);
+
+    const cReceivedUnlock = [];
+    wsC.on('message', (raw) => {
+      const m = JSON.parse(String(raw));
+      if (m.type === 'unlock_request' || m.type === 'unlock_resolved') cReceivedUnlock.push(m);
+    });
+
+    // A 定向点名邀请 B 协助解锁
+    const bReqPromise = waitForMessage(wsB, (m) => m.type === 'unlock_request');
+    const createdReq = await reqJson(`/api/rooms/${code}/unlock-requests`, {
+      method: 'POST',
+      token: a.token,
+      body: { targetUserId: b.user.id, action: 'pause', sessionId: 'ses_1', reason: '接导师电话' },
+    });
+    assert.equal(createdReq.status, 201);
+    const reqId = createdReq.data.request.id;
+    const bMsg = await bReqPromise;
+    assert.equal(bMsg.request.requesterId, a.user.id);
+    assert.equal(bMsg.request.targetUserId, b.user.id);
+
+    // 丙同学无权审批，也不应收到任何定向推送
+    const cForbidden = await reqJson(`/api/rooms/${code}/unlock-requests/${reqId}/respond`, {
+      method: 'POST',
+      token: c.token,
+      body: { decision: 'approve' },
+    });
+    assert.equal(cForbidden.status, 403);
+
+    // A 改邀 C 后再改邀 B，校验自动撤回旧申请
+    const bCancelPromise = waitForMessage(wsB, (m) => m.type === 'unlock_resolved' && m.request.status === 'cancelled');
+    const req2 = await reqJson(`/api/rooms/${code}/unlock-requests`, {
+      method: 'POST',
+      token: a.token,
+      body: { targetUserId: c.user.id, action: 'abandon', sessionId: 'ses_1' },
+    });
+    assert.equal(req2.status, 201);
+    await bCancelPromise;
+
+    // 恢复为 B 测试批准流（先等 C 收到旧申请被撤回通知，再清空校验批准阶段零打扰）
+    const cCancelledPromise = waitForMessage(
+      wsC,
+      (m) => m.type === 'unlock_resolved' && m.request.targetUserId === c.user.id && m.request.status === 'cancelled',
+    );
+    const bReq3Promise = waitForMessage(wsB, (m) => m.type === 'unlock_request');
+    const req3 = await reqJson(`/api/rooms/${code}/unlock-requests`, {
+      method: 'POST',
+      token: a.token,
+      body: { targetUserId: b.user.id, action: 'abandon', sessionId: 'ses_1' },
+    });
+    await Promise.all([bReq3Promise, cCancelledPromise]);
+    cReceivedUnlock.length = 0;
+
+    const aApprovedPromise = waitForMessage(
+      wsA,
+      (m) => m.type === 'unlock_resolved' && m.request.id === req3.data.request.id && m.request.status === 'approved',
+    );
+    const approveRes = await reqJson(`/api/rooms/${code}/unlock-requests/${req3.data.request.id}/respond`, {
+      method: 'POST',
+      token: b.token,
+      body: { decision: 'approve' },
+    });
+    assert.equal(approveRes.status, 200);
+    await aApprovedPromise;
+
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(cReceivedUnlock.length, 0, '未受邀的丙同学绝不应收到定向解锁推送');
+
+    // 断网重连场景：/api/me 仍保留 3 分钟内已批准结果
+    const meAAfter = await reqJson('/api/me', { token: a.token });
+    assert.ok(meAAfter.data.unlockRequests.some((r) => r.id === req3.data.request.id && r.status === 'approved'));
+
+    await Promise.all([wsA, wsB, wsC].map((ws) => {
+      ws.close();
+      return new Promise((r) => ws.once('close', r));
+    }));
+  });
 });

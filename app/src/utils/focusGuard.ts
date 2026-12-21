@@ -21,6 +21,7 @@ export interface FocusGuardStats {
   distractionCount: number;
   distractionTotalMs: number;
   unlockedEarlyByPin: boolean;
+  coopUnlockRequested?: boolean;
 }
 
 interface FocusGuardNative {
@@ -54,6 +55,7 @@ interface FocusGuardNative {
   pauseGuard(): Promise<void>;
   resumeGuard(options: { endAtMs: number }): Promise<void>;
   stopGuard(): Promise<void>;
+  updateCoopLockState(options: { required: boolean }): Promise<void>;
   consumeGuardStats(): Promise<FocusGuardStats>;
 }
 
@@ -244,6 +246,7 @@ export async function startNativeFocusGuard(options: {
   endAtMs: number;
   strictMode: boolean;
   forceLock: boolean;
+  coopLockRequired?: boolean;
   leaveGraceSec: number;
   lockPin: string;
   pinMode: 'custom' | 'random';
@@ -279,6 +282,13 @@ export async function stopNativeFocusGuard(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   try {
     await FocusGuard.stopGuard();
+  } catch {}
+}
+
+export async function updateNativeCoopLockState(required: boolean): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await FocusGuard.updateCoopLockState({ required });
   } catch {}
 }
 

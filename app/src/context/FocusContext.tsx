@@ -23,6 +23,7 @@ import {
   pauseNativeFocusGuard,
   resumeNativeFocusGuard,
   stopNativeFocusGuard,
+  updateNativeCoopLockState,
 } from '../utils/focusGuard';
 import { useAppData } from './AppDataContext';
 
@@ -34,6 +35,7 @@ interface StartFocusOptions {
   subjectId: string;
   strictMode?: boolean;
   forceLock?: boolean;
+  coopLockRequired?: boolean;
   sourceMicroStep?: string;
 }
 
@@ -55,6 +57,9 @@ interface FocusContextValue {
   pendingFinishDraft: FocusFinishDraft | null;
   pendingMicro5: Micro5SuccessState | null;
   abandonModalOpen: boolean;
+  coopUnlockTriggerSeq: number;
+  clearCoopUnlockTrigger: () => void;
+  setActiveCoopLockRequired: (required: boolean) => void;
   openAbandonModal: () => void;
   closeAbandonModal: () => void;
   startFocus: (opts: StartFocusOptions) => void;
@@ -83,6 +88,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
   const [pendingFinishDraft, setPendingFinishDraft] = useState<FocusFinishDraft | null>(null);
   const [pendingMicro5, setPendingMicro5] = useState<Micro5SuccessState | null>(null);
   const [abandonModalOpen, setAbandonModalOpen] = useState(false);
+  const [coopUnlockTriggerSeq, setCoopUnlockTriggerSeq] = useState(0);
 
   const activeRef = useRef<ActiveFocusState | null>(active);
   const lastEventAtRef = useRef<number>(0);
@@ -259,7 +265,13 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         if (Capacitor.isNativePlatform()) {
           void consumeNativeGuardStats().then((stats) => {
             if (!stats || stats.sessionId !== cur.sessionId) return;
-            if (stats.unlockedEarlyByPin) {
+            if (stats.coopUnlockRequested) {
+              setActiveTab('focus');
+              setCoopUnlockTriggerSeq((n) => n + 1);
+              toast('共学双人联锁中，请选择 1 位队友并输入双方密码解锁', 'info');
+              return;
+            }
+            if (stats.unlockedEarlyByPin && !cur.coopLockRequired) {
               setActive((prev) =>
                 prev && prev.sessionId === cur.sessionId
                   ? {
@@ -373,6 +385,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         pauseStartedAt: null,
         strictMode: strictEnabled,
         forceLock: canForceLock,
+        coopLockRequired: Boolean(canForceLock && opts.coopLockRequired),
         activeLockPin: canForceLock ? activeLockPin : undefined,
         activeLockPinMode: canForceLock ? pinMode : undefined,
         lockMotto: effectiveLockMotto,
@@ -635,6 +648,16 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     [pendingMicro5, saveSession, settings.pomodoroFocusMin, settings.forceLockDefault, startFocus, toast],
   );
 
+  const clearCoopUnlockTrigger = useCallback(() => setCoopUnlockTriggerSeq(0), []);
+
+  const setActiveCoopLockRequired = useCallback((required: boolean) => {
+    setActive((prev) => {
+      if (!prev || Boolean(prev.coopLockRequired) === required) return prev;
+      void updateNativeCoopLockState(required);
+      return { ...prev, coopLockRequired: required };
+    });
+  }, []);
+
   return (
     <FocusContext.Provider
       value={{
@@ -643,6 +666,9 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         pendingFinishDraft,
         pendingMicro5,
         abandonModalOpen,
+        coopUnlockTriggerSeq,
+        clearCoopUnlockTrigger,
+        setActiveCoopLockRequired,
         openAbandonModal: () => setAbandonModalOpen(true),
         closeAbandonModal: () => setAbandonModalOpen(false),
         startFocus,

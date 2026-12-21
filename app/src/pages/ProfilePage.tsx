@@ -133,7 +133,14 @@ export function ProfilePage({
         enabled={Boolean(settings.multiplayerEnabled)}
         roomCode={mp.snapshot?.room.code || settings.multiplayerRoomCode || ''}
         connectionState={mp.connectionState}
+        disableReason={
+          mp.coopLockActive ? '共学双人联锁专注进行中，解锁或到点后才能关闭多人模式' : undefined
+        }
         onToggle={(next) => {
+          if (!next && mp.coopLockActive) {
+            toast('共学双人联锁专注进行中，不可关闭多人模式', 'warning');
+            return;
+          }
           void updateSettings({ multiplayerEnabled: next });
           toast(next ? '已开启多人共学模式，可前往「共学」页连接小队' : '已切回 100% 纯净单人离线模式', 'info');
         }}

@@ -7,6 +7,8 @@ export const MAX_ROOM_MEMBERS = 6;
 export const MAX_ROOM_INTERACTIONS = 100;
 export const MAX_ROOM_TEMPLATES = 20;
 export const MAX_TEMPLATE_ITEMS = 30;
+export const MAX_ALLOWED_APPS_REPORT = 30;
+export const UNLOCK_REQUEST_TTL_MS = 10 * 60_000;
 export const DEFAULT_WEEKLY_GOAL_MIN = 600;
 export const MIN_WEEKLY_GOAL_MIN = 30;
 export const MAX_WEEKLY_GOAL_MIN = 10080;
@@ -19,6 +21,7 @@ export const INTERACTION_COOLDOWN_MS = {
 
 export const VALID_INTERACTION_KINDS = new Set(['nudge', 'cheer', 'coffee']);
 export const VALID_PRESENCE_STATUSES = new Set(['idle', 'focusing', 'paused', 'break']);
+export const VALID_UNLOCK_ACTIONS = new Set(['pause', 'finish', 'abandon']);
 export const DEFAULT_AVATAR_COLORS = [
   '#2563EB',
   '#0891B2',
@@ -143,6 +146,19 @@ export function validatePresencePayload(input) {
   const targetDurationSec = status === 'idle' ? 0 : clampInt(input.targetDurationSec, 0, 86400, 0);
   const strictMode = Boolean(input.strictMode);
   const forceLock = Boolean(input.forceLock);
+  const forceLockEnabled = Boolean(input.forceLockEnabled ?? input.forceLock);
+  const leaveGraceSec = clampInt(input.leaveGraceSec, 5, 60, 20);
+  const allowedAppNames = [];
+  if (Array.isArray(input.allowedAppNames)) {
+    const seen = new Set();
+    for (const raw of input.allowedAppNames) {
+      const cleaned = sanitizeText(raw, 24, '');
+      if (!cleaned || seen.has(cleaned)) continue;
+      seen.add(cleaned);
+      allowedAppNames.push(cleaned);
+      if (allowedAppNames.length >= MAX_ALLOWED_APPS_REPORT) break;
+    }
+  }
   const todayMinutes = clampInt(input.todayMinutes, 0, 1440, 0);
   const todayScore = clampInt(input.todayScore, 0, 100, 0);
   const todayTasksDone = clampInt(input.todayTasksDone, 0, 200, 0);
@@ -158,6 +174,9 @@ export function validatePresencePayload(input) {
     targetDurationSec,
     strictMode,
     forceLock,
+    forceLockEnabled,
+    leaveGraceSec,
+    allowedAppNames,
     todayMinutes,
     todayScore,
     todayTasksDone,
@@ -165,6 +184,19 @@ export function validatePresencePayload(input) {
     weekMinutes,
     streakDays,
   };
+}
+
+/** 校验并规范化定向联锁解锁申请 */
+export function validateUnlockRequestPayload(input) {
+  if (!input || typeof input !== 'object') {
+    throw new ApiError(400, '解锁申请数据格式不正确');
+  }
+  const targetUserId = sanitizeText(input.targetUserId, 64, '');
+  if (!targetUserId) throw new ApiError(400, '请指定 1 位队友协助解锁');
+  const action = VALID_UNLOCK_ACTIONS.has(input.action) ? input.action : 'abandon';
+  const sessionId = sanitizeText(input.sessionId, 80, '');
+  const reason = sanitizeText(input.reason, 40, '');
+  return { targetUserId, action, sessionId, reason };
 }
 
 /** 生成默认日期键 YYYY-MM-DD */

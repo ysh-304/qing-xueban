@@ -6,7 +6,19 @@ import type {
   RoomInteraction,
   RoomSharedTemplate,
   RoomSnapshot,
+  UnlockAction,
+  UnlockRequest,
 } from '../types/multiplayer';
+
+/** 判断当前专注是否必须启用双人定向联锁解锁 */
+export function shouldEnforceCoopLock(params: {
+  enabled: boolean;
+  memberCount: number;
+  forceLock: boolean;
+  phase: 'focus' | 'break';
+}): boolean {
+  return Boolean(params.enabled && params.memberCount >= 2 && params.forceLock && params.phase === 'focus');
+}
 import { shiftDateKey } from './dateAndStats';
 
 const REQUEST_TIMEOUT_MS = 8000;
@@ -180,9 +192,11 @@ export function updateProfile(
 }
 
 export function fetchMe(serverUrl: string, token: string) {
-  return requestJson<{ user: MultiplayerUser; snapshot: RoomSnapshot | null }>(serverUrl, '/api/me', {
-    token,
-  });
+  return requestJson<{
+    user: MultiplayerUser;
+    snapshot: RoomSnapshot | null;
+    unlockRequests?: UnlockRequest[];
+  }>(serverUrl, '/api/me', { token });
 }
 
 export function createRoom(
@@ -278,5 +292,53 @@ export function deleteRoomTemplate(
     serverUrl,
     `/api/rooms/${encodeURIComponent(roomCode)}/templates/${encodeURIComponent(templateId)}`,
     { method: 'DELETE', token },
+  );
+}
+
+export function fetchUnlockRequests(serverUrl: string, token: string, roomCode: string) {
+  return requestJson<{ unlockRequests: UnlockRequest[] }>(
+    serverUrl,
+    `/api/rooms/${encodeURIComponent(roomCode)}/unlock-requests`,
+    { token },
+  );
+}
+
+export function createUnlockRequest(
+  serverUrl: string,
+  token: string,
+  roomCode: string,
+  payload: { targetUserId: string; action: UnlockAction; sessionId: string; reason?: string },
+) {
+  return requestJson<{ request: UnlockRequest }>(
+    serverUrl,
+    `/api/rooms/${encodeURIComponent(roomCode)}/unlock-requests`,
+    { method: 'POST', token, body: payload },
+  );
+}
+
+export function respondUnlockRequest(
+  serverUrl: string,
+  token: string,
+  roomCode: string,
+  requestId: string,
+  decision: 'approve' | 'reject',
+) {
+  return requestJson<{ request: UnlockRequest }>(
+    serverUrl,
+    `/api/rooms/${encodeURIComponent(roomCode)}/unlock-requests/${encodeURIComponent(requestId)}/respond`,
+    { method: 'POST', token, body: { decision } },
+  );
+}
+
+export function cancelUnlockRequest(
+  serverUrl: string,
+  token: string,
+  roomCode: string,
+  requestId: string,
+) {
+  return requestJson<{ request: UnlockRequest }>(
+    serverUrl,
+    `/api/rooms/${encodeURIComponent(roomCode)}/unlock-requests/${encodeURIComponent(requestId)}/cancel`,
+    { method: 'POST', token },
   );
 }

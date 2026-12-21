@@ -5,6 +5,7 @@ interface MultiplayerToggleCardProps {
   enabled: boolean;
   roomCode: string;
   connectionState: ConnectionState;
+  disableReason?: string;
   onToggle: (next: boolean) => void;
   onEnterMultiplayer: () => void;
 }
@@ -13,6 +14,7 @@ export function MultiplayerToggleCard({
   enabled,
   roomCode,
   connectionState,
+  disableReason,
   onToggle,
   onEnterMultiplayer,
 }: MultiplayerToggleCardProps) {
@@ -56,8 +58,9 @@ export function MultiplayerToggleCard({
           role="switch"
           aria-checked={enabled}
           aria-label="切换多人共学模式"
+          disabled={Boolean(disableReason)}
           onClick={() => onToggle(!enabled)}
-          className={`relative mt-1 inline-flex h-7 w-12 shrink-0 items-center rounded-full transition ${
+          className={`relative mt-1 inline-flex h-7 w-12 shrink-0 items-center rounded-full transition disabled:opacity-50 ${
             enabled ? 'bg-blue-700' : 'bg-slate-300 dark:bg-slate-700'
           }`}
         >
@@ -68,6 +71,12 @@ export function MultiplayerToggleCard({
           />
         </button>
       </div>
+
+      {disableReason && (
+        <p className="mt-2 rounded-xl bg-amber-50 px-3 py-1.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+          {disableReason}
+        </p>
+      )}
 
       {enabled && (
         <button

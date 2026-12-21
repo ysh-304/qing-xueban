@@ -198,6 +198,7 @@ export interface ActiveFocusState {
   pauseStartedAt: number | null;
   strictMode: boolean;
   forceLock?: boolean;
+  coopLockRequired?: boolean;
   activeLockPin?: string;
   activeLockPinMode?: 'custom' | 'random';
   lockMotto?: string;

@@ -26,6 +26,7 @@ public class FocusGuardConfig {
     public static final String EXTRA_END_AT_MS = "endAtMs";
     public static final String EXTRA_STRICT_MODE = "strictMode";
     public static final String EXTRA_FORCE_LOCK = "forceLock";
+    public static final String EXTRA_COOP_LOCK_REQUIRED = "coopLockRequired";
     public static final String EXTRA_LEAVE_GRACE_SEC = "leaveGraceSec";
     public static final String EXTRA_LOCK_PIN = "lockPin";
     public static final String EXTRA_PIN_MODE = "pinMode";
@@ -41,6 +42,7 @@ public class FocusGuardConfig {
     public static final String KEY_DISTRACTION_COUNT = "distractionCount";
     public static final String KEY_DISTRACTION_TOTAL_MS = "distractionTotalMs";
     public static final String KEY_UNLOCKED_EARLY = "unlockedEarlyByPin";
+    public static final String KEY_COOP_UNLOCK_REQUESTED = "coopUnlockRequested";
     public static final String KEY_SESSION_ID = "lastSessionId";
 
     private static final String KEY_ACTIVE_GUARD = "activeGuard";
@@ -49,6 +51,7 @@ public class FocusGuardConfig {
     private static final String KEY_ACTIVE_END_AT = "activeEndAtMs";
     private static final String KEY_ACTIVE_STRICT = "activeStrictMode";
     private static final String KEY_ACTIVE_FORCE_LOCK = "activeForceLock";
+    private static final String KEY_ACTIVE_COOP_LOCK = "activeCoopLockRequired";
     private static final String KEY_ACTIVE_GRACE_SEC = "activeLeaveGraceSec";
     private static final String KEY_ACTIVE_LOCK_PIN = "activeLockPin";
     private static final String KEY_ACTIVE_PIN_MODE = "activePinMode";
@@ -65,6 +68,7 @@ public class FocusGuardConfig {
     public long endAtMs = 0L;
     public boolean strictMode = true;
     public boolean forceLock = false;
+    public boolean coopLockRequired = false;
     public int leaveGraceSec = 20;
     public String lockPin = "";
     public String pinMode = "custom";
@@ -78,6 +82,7 @@ public class FocusGuardConfig {
     public int distractionCount = 0;
     public long distractionTotalMs = 0L;
     public boolean unlockedEarlyByPin = false;
+    public boolean coopUnlockRequested = false;
 
     public static FocusGuardConfig fromStartIntent(Intent intent) {
         FocusGuardConfig c = new FocusGuardConfig();
@@ -89,6 +94,7 @@ public class FocusGuardConfig {
         c.endAtMs = intent.getLongExtra(EXTRA_END_AT_MS, 0L);
         c.strictMode = intent.getBooleanExtra(EXTRA_STRICT_MODE, true);
         c.forceLock = intent.getBooleanExtra(EXTRA_FORCE_LOCK, false);
+        c.coopLockRequired = intent.getBooleanExtra(EXTRA_COOP_LOCK_REQUIRED, false);
         c.leaveGraceSec = Math.max(5, intent.getIntExtra(EXTRA_LEAVE_GRACE_SEC, 20));
         c.lockPin = safeStr(intent.getStringExtra(EXTRA_LOCK_PIN), "");
         c.pinMode = safeStr(intent.getStringExtra(EXTRA_PIN_MODE), "custom");
@@ -99,6 +105,7 @@ public class FocusGuardConfig {
         c.distractionCount = 0;
         c.distractionTotalMs = 0L;
         c.unlockedEarlyByPin = false;
+        c.coopUnlockRequested = false;
 
         String[] pkgs = intent.getStringArrayExtra(EXTRA_ALLOWED_PACKAGES);
         String[] names = intent.getStringArrayExtra(EXTRA_ALLOWED_APP_NAMES);
@@ -129,6 +136,7 @@ public class FocusGuardConfig {
             .putLong(KEY_ACTIVE_END_AT, endAtMs)
             .putBoolean(KEY_ACTIVE_STRICT, strictMode)
             .putBoolean(KEY_ACTIVE_FORCE_LOCK, forceLock)
+            .putBoolean(KEY_ACTIVE_COOP_LOCK, coopLockRequired)
             .putInt(KEY_ACTIVE_GRACE_SEC, leaveGraceSec)
             .putString(KEY_ACTIVE_LOCK_PIN, lockPin)
             .putString(KEY_ACTIVE_PIN_MODE, pinMode)
@@ -141,6 +149,7 @@ public class FocusGuardConfig {
             .putInt(KEY_DISTRACTION_COUNT, distractionCount)
             .putLong(KEY_DISTRACTION_TOTAL_MS, distractionTotalMs)
             .putBoolean(KEY_UNLOCKED_EARLY, unlockedEarlyByPin)
+            .putBoolean(KEY_COOP_UNLOCK_REQUESTED, coopUnlockRequested)
             .apply();
     }
 
@@ -156,6 +165,7 @@ public class FocusGuardConfig {
         c.endAtMs = prefs.getLong(KEY_ACTIVE_END_AT, 0L);
         c.strictMode = prefs.getBoolean(KEY_ACTIVE_STRICT, true);
         c.forceLock = prefs.getBoolean(KEY_ACTIVE_FORCE_LOCK, false);
+        c.coopLockRequired = prefs.getBoolean(KEY_ACTIVE_COOP_LOCK, false);
         c.leaveGraceSec = Math.max(5, prefs.getInt(KEY_ACTIVE_GRACE_SEC, 20));
         c.lockPin = safeStr(prefs.getString(KEY_ACTIVE_LOCK_PIN, ""), "");
         c.pinMode = safeStr(prefs.getString(KEY_ACTIVE_PIN_MODE, "custom"), "custom");
@@ -166,6 +176,7 @@ public class FocusGuardConfig {
         c.distractionCount = prefs.getInt(KEY_DISTRACTION_COUNT, 0);
         c.distractionTotalMs = prefs.getLong(KEY_DISTRACTION_TOTAL_MS, 0L);
         c.unlockedEarlyByPin = prefs.getBoolean(KEY_UNLOCKED_EARLY, false);
+        c.coopUnlockRequested = prefs.getBoolean(KEY_COOP_UNLOCK_REQUESTED, false);
 
         try {
             JSONArray pkgs = new JSONArray(prefs.getString(KEY_ACTIVE_ALLOWED_PKGS, "[]"));
@@ -195,6 +206,7 @@ public class FocusGuardConfig {
             .putInt(KEY_DISTRACTION_COUNT, distractionCount)
             .putLong(KEY_DISTRACTION_TOTAL_MS, distractionTotalMs)
             .putBoolean(KEY_UNLOCKED_EARLY, unlockedEarlyByPin)
+            .putBoolean(KEY_COOP_UNLOCK_REQUESTED, coopUnlockRequested)
             .apply();
     }
 

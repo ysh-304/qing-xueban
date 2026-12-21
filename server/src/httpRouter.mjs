@@ -5,6 +5,7 @@ import {
   normalizeRoomCode,
   validatePresencePayload,
   validateTemplatePayload,
+  validateUnlockRequestPayload,
 } from './protocol.mjs';
 
 function applyCors(res) {
@@ -117,7 +118,8 @@ export function createHttpHandler(db, hub) {
         const user = requireUser(req, db);
         const roomCode = db.getUserRoomCode(user.id);
         const snapshot = roomCode ? db.getRoomSnapshot(roomCode, hub.getOnlineUserIds()) : null;
-        sendJson(res, 200, { user, snapshot });
+        const unlockRequests = roomCode ? db.getUserUnlockRequests(user.id, roomCode) : [];
+        sendJson(res, 200, { user, snapshot, unlockRequests });
         return;
       }
 
@@ -176,8 +178,16 @@ export function createHttpHandler(db, hub) {
         const user = requireUser(req, db);
         const code = normalizeRoomCode(leaveMatch[1]);
         const result = db.leaveRoom(user.id, code);
+        for (const reqItem of result.cancelledRequests || []) {
+          hub.sendToUser(reqItem.requesterId, { type: 'unlock_resolved', request: reqItem });
+          hub.sendToUser(reqItem.targetUserId, { type: 'unlock_resolved', request: reqItem });
+        }
         if (!result.roomDeleted) hub.broadcastRoomSnapshot(code);
-        sendJson(res, 200, { ok: true, ...result });
+        sendJson(res, 200, {
+          ok: true,
+          roomDeleted: result.roomDeleted,
+          nextOwnerId: result.nextOwnerId,
+        });
         return;
       }
 
@@ -185,10 +195,73 @@ export function createHttpHandler(db, hub) {
       if (kickMatch && method === 'POST') {
         const user = requireUser(req, db);
         const body = await readJsonBody(req);
-        const { code, kickedUserId } = db.kickMember(user.id, kickMatch[1], body.userId);
+        const { code, kickedUserId, cancelledRequests } = db.kickMember(user.id, kickMatch[1], body.userId);
+        for (const reqItem of cancelledRequests || []) {
+          hub.sendToUser(reqItem.requesterId, { type: 'unlock_resolved', request: reqItem });
+          hub.sendToUser(reqItem.targetUserId, { type: 'unlock_resolved', request: reqItem });
+        }
         hub.sendToUser(kickedUserId, { type: 'kicked', roomCode: code });
         hub.broadcastRoomSnapshot(code);
         sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      const unlockListMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/unlock-requests$/);
+      if (unlockListMatch && method === 'GET') {
+        const user = requireUser(req, db);
+        const code = normalizeRoomCode(unlockListMatch[1]);
+        const unlockRequests = db.getUserUnlockRequests(user.id, code);
+        sendJson(res, 200, { unlockRequests });
+        return;
+      }
+      if (unlockListMatch && method === 'POST') {
+        const user = requireUser(req, db);
+        const body = await readJsonBody(req);
+        const payload = validateUnlockRequestPayload(body);
+        const { request, cancelledRequests } = db.createUnlockRequest(
+          user.id,
+          unlockListMatch[1],
+          payload,
+        );
+        // 严禁群发：仅定向推送给申请人与指定受邀队友（以及被替换取消的旧受邀队友）
+        for (const oldReq of cancelledRequests) {
+          hub.sendToUser(oldReq.requesterId, { type: 'unlock_resolved', request: oldReq });
+          hub.sendToUser(oldReq.targetUserId, { type: 'unlock_resolved', request: oldReq });
+        }
+        hub.sendToUser(request.requesterId, { type: 'unlock_request', request });
+        hub.sendToUser(request.targetUserId, { type: 'unlock_request', request });
+        sendJson(res, 201, { request });
+        return;
+      }
+
+      const unlockRespondMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/unlock-requests\/([^/]+)\/respond$/);
+      if (unlockRespondMatch && method === 'POST') {
+        const user = requireUser(req, db);
+        const body = await readJsonBody(req);
+        const decision = body.decision === 'approve' ? 'approve' : 'reject';
+        const request = db.respondUnlockRequest(
+          user.id,
+          unlockRespondMatch[1],
+          unlockRespondMatch[2],
+          decision,
+        );
+        hub.sendToUser(request.requesterId, { type: 'unlock_resolved', request });
+        hub.sendToUser(request.targetUserId, { type: 'unlock_resolved', request });
+        sendJson(res, 200, { request });
+        return;
+      }
+
+      const unlockCancelMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/unlock-requests\/([^/]+)\/cancel$/);
+      if (unlockCancelMatch && method === 'POST') {
+        const user = requireUser(req, db);
+        const request = db.cancelUnlockRequest(
+          user.id,
+          unlockCancelMatch[1],
+          unlockCancelMatch[2],
+        );
+        hub.sendToUser(request.requesterId, { type: 'unlock_resolved', request });
+        hub.sendToUser(request.targetUserId, { type: 'unlock_resolved', request });
+        sendJson(res, 200, { request });
         return;
       }
 

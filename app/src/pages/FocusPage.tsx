@@ -1,11 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Clock, ShieldAlert } from 'lucide-react';
 import { useAppData } from '../context/AppDataContext';
 import { useFocus } from '../context/FocusContext';
+import { useMultiplayer } from '../context/MultiplayerContext';
 import { useFocusGuardControls } from '../hooks/useFocusGuardControls';
 import { FocusTimerCard } from '../components/focus/FocusTimerCard';
 import { FocusSetupPanel } from '../components/focus/FocusSetupPanel';
 import { FocusActiveExtras } from '../components/focus/FocusActiveExtras';
 import { ImmersiveClockModal } from '../components/focus/ImmersiveClockModal';
+import { CoopUnlockModal } from '../components/focus/CoopUnlockModal';
 import { PinLockModal } from '../components/PinLockModal';
 import { LockMottoModal } from '../components/LockMottoModal';
 import { AllowedAppsModal } from '../components/AllowedAppsModal';
@@ -21,7 +24,17 @@ const MODE_TABS: Array<{ key: FocusMode; label: string }> = [
 
 export function FocusPage() {
   const { todayKey, subjectMap, tasks, settings, updateSettings, toast } = useAppData();
-  const { active, nowMs, startFocus, togglePause, finishNow, openAbandonModal } = useFocus();
+  const {
+    active,
+    nowMs,
+    startFocus,
+    togglePause,
+    finishNow,
+    openAbandonModal,
+    coopUnlockTriggerSeq,
+    clearCoopUnlockTrigger,
+  } = useFocus();
+  const mp = useMultiplayer();
   const guard = useFocusGuardControls();
 
   const [selectedMode, setSelectedMode] = useState<FocusMode>(
@@ -37,6 +50,28 @@ export function FocusPage() {
   const [allowedAppsModalOpen, setAllowedAppsModalOpen] = useState<boolean>(false);
   const [immersiveOpen, setImmersiveOpen] = useState<boolean>(false);
   const [pendingAction, setPendingAction] = useState<'pause' | 'finish' | 'abandon' | null>(null);
+  const [coopUnlockOpen, setCoopUnlockOpen] = useState<boolean>(false);
+  const [coopUnlockAction, setCoopUnlockAction] = useState<'pause' | 'finish' | 'abandon'>('abandon');
+
+  // 原生锁屏遮罩拉起联锁解锁流程
+  useEffect(() => {
+    if (coopUnlockTriggerSeq <= 0 || !active?.coopLockRequired) return;
+    clearCoopUnlockTrigger();
+    setCoopUnlockAction('abandon');
+    setCoopUnlockOpen(true);
+  }, [active?.coopLockRequired, clearCoopUnlockTrigger, coopUnlockTriggerSeq]);
+
+  // 收到指定队友批准结果时自动执行对应动作（暂停 / 提前结算 / 放弃）
+  useEffect(() => {
+    const approved = mp.approvedUnlockRequest;
+    if (!approved || !active || approved.sessionId !== active.sessionId) return;
+    mp.consumeApprovedUnlock(approved.id);
+    setCoopUnlockOpen(false);
+    setPendingAction(null);
+    if (approved.action === 'pause') togglePause();
+    else if (approved.action === 'finish') finishNow();
+    else openAbandonModal();
+  }, [active, finishNow, mp, openAbandonModal, togglePause]);
 
   const todayTasks = useMemo(
     () => tasks.filter((t) => t.dateKey === todayKey && !t.completed),
@@ -83,11 +118,17 @@ export function FocusPage() {
       subjectId: linked?.subjectId || selectedSubjectId || 'other',
       strictMode: guard.strictMode || canApplyForceLock,
       forceLock: canApplyForceLock,
+      coopLockRequired: Boolean(canApplyForceLock && mp.coopLockAvailable),
     });
   };
 
   const guardAction = (action: 'pause' | 'finish' | 'abandon') => {
     if (active?.forceLock && active.phase === 'focus') {
+      if (active.coopLockRequired && mp.coopLockAvailable && mp.snapshot && mp.user) {
+        setCoopUnlockAction(action);
+        setCoopUnlockOpen(true);
+        return;
+      }
       setPendingAction(action);
       return;
     }
@@ -168,6 +209,33 @@ export function FocusPage() {
         />
       )}
 
+      {active && active.phase === 'focus' && active.coopLockRequired && mp.coopLockAvailable && (
+        <div
+          onClick={() => {
+            setCoopUnlockAction(mp.outgoingUnlockRequest?.action ?? 'abandon');
+            setCoopUnlockOpen(true);
+          }}
+          className="flex cursor-pointer items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200"
+        >
+          <span className="flex items-center gap-2 font-medium">
+            {mp.outgoingUnlockRequest ? (
+              <>
+                <Clock className="h-4 w-4 shrink-0 text-amber-600" />
+                <span>等待「{mp.outgoingUnlockRequest.targetNickname}」输密码协助解锁…</span>
+              </>
+            ) : (
+              <>
+                <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600" />
+                <span>共学双人联锁已生效：提前解锁需你 + 1 位指定队友各输密码</span>
+              </>
+            )}
+          </span>
+          <span className="shrink-0 font-bold text-amber-700 dark:text-amber-300">
+            {mp.outgoingUnlockRequest ? '查看' : '了解'}
+          </span>
+        </div>
+      )}
+
       {active && active.phase === 'focus' && (
         <FocusActiveExtras
           active={active}
@@ -236,6 +304,23 @@ export function FocusPage() {
           else if (act === 'abandon') openAbandonModal();
         }}
       />
+
+      {active && mp.snapshot && mp.user && (
+        <CoopUnlockModal
+          open={coopUnlockOpen}
+          action={coopUnlockAction}
+          sessionId={active.sessionId}
+          expectedPin={active.activeLockPin ?? ''}
+          pinMode={active.activeLockPinMode ?? 'custom'}
+          lockMotto={active.lockMotto ?? guard.lockMotto}
+          members={mp.snapshot.members}
+          currentUserId={mp.user.id}
+          pendingRequest={mp.outgoingUnlockRequest}
+          onClose={() => setCoopUnlockOpen(false)}
+          onSubmitRequest={mp.requestCoopUnlock}
+          onCancelRequest={mp.cancelCoopUnlock}
+        />
+      )}
     </div>
   );
 }

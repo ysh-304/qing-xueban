@@ -52,6 +52,7 @@ export function MemberStatusWall({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [nudgeTarget, setNudgeTarget] = useState<RoomMemberView | null>(null);
   const [nudgeText, setNudgeText] = useState(NUDGE_PRESETS[0]);
+  const [expandedAppsUserIds, setExpandedAppsUserIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     const hasActive = members.some((m) => m.presence.status === 'focusing' || m.presence.status === 'break');
@@ -159,6 +160,67 @@ export function MemberStatusWall({
                   )}
                 </div>
               )}
+
+              {/* 学习规则透明互监区：公开展示切屏提醒时间与可用应用白名单 */}
+              {(() => {
+                const apps = Array.isArray(p.allowedAppNames) ? p.allowedAppNames : [];
+                const expanded = Boolean(expandedAppsUserIds[m.userId]);
+                const shownApps = expanded ? apps : apps.slice(0, 3);
+                const hiddenCount = apps.length - shownApps.length;
+                return (
+                  <div className="mt-2 rounded-xl border border-slate-100 bg-slate-50/80 px-2.5 py-2 text-[11px] dark:border-slate-800 dark:bg-slate-800/40">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 dark:text-slate-300">
+                      <span>
+                        切屏提醒 <strong className="tabular-nums text-slate-900 dark:text-slate-100">{p.leaveGraceSec ?? 20}s</strong>
+                      </span>
+                      <span className={p.forceLockEnabled || p.forceLock ? 'font-semibold text-rose-600 dark:text-rose-400' : 'text-slate-400'}>
+                        {p.forceLockEnabled || p.forceLock ? '已开强制锁机' : '未开强制锁机'}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                      <span className="text-[10px] text-slate-400">可用应用：</span>
+                      {apps.length === 0 ? (
+                        <span className="rounded bg-slate-200/70 px-1.5 py-0.5 text-[10px] text-slate-600 dark:bg-slate-700/70 dark:text-slate-300">
+                          无（全屏禁切）
+                        </span>
+                      ) : (
+                        <>
+                          {shownApps.map((appName) => (
+                            <span
+                              key={appName}
+                              className="rounded bg-cyan-50 px-1.5 py-0.5 text-[10px] font-medium text-cyan-800 ring-1 ring-cyan-200/70 dark:bg-cyan-950/50 dark:text-cyan-300 dark:ring-cyan-800/60"
+                            >
+                              {appName}
+                            </span>
+                          ))}
+                          {hiddenCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedAppsUserIds((prev) => ({ ...prev, [m.userId]: true }))
+                              }
+                              className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-700 dark:text-slate-200"
+                            >
+                              +{hiddenCount} 个
+                            </button>
+                          )}
+                          {expanded && apps.length > 3 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedAppsUserIds((prev) => ({ ...prev, [m.userId]: false }))
+                              }
+                              className="text-[10px] font-semibold text-blue-700 dark:text-sky-400"
+                            >
+                              收起
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {!isMe && (
                 <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-2 dark:border-slate-800">

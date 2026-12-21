@@ -234,6 +234,10 @@ public class FocusGuardPlugin extends Plugin {
         intent.putExtra(FocusGuardConfig.EXTRA_END_AT_MS, call.getLong("endAtMs", 0L));
         intent.putExtra(FocusGuardConfig.EXTRA_STRICT_MODE, Boolean.TRUE.equals(call.getBoolean("strictMode", true)));
         intent.putExtra(FocusGuardConfig.EXTRA_FORCE_LOCK, Boolean.TRUE.equals(call.getBoolean("forceLock", false)));
+        intent.putExtra(
+            FocusGuardConfig.EXTRA_COOP_LOCK_REQUIRED,
+            Boolean.TRUE.equals(call.getBoolean("coopLockRequired", false))
+        );
         intent.putExtra(FocusGuardConfig.EXTRA_LEAVE_GRACE_SEC, call.getInt("leaveGraceSec", 20));
         intent.putExtra(FocusGuardConfig.EXTRA_LOCK_PIN, call.getString("lockPin", ""));
         intent.putExtra(FocusGuardConfig.EXTRA_PIN_MODE, call.getString("pinMode", "custom"));
@@ -269,20 +273,32 @@ public class FocusGuardPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void updateCoopLockState(PluginCall call) {
+        boolean required = Boolean.TRUE.equals(call.getBoolean("required", false));
+        FocusGuardService.updateCoopLockRequired(required);
+        call.resolve();
+    }
+
+    @PluginMethod
     public void consumeGuardStats(PluginCall call) {
         SharedPreferences prefs = getContext().getSharedPreferences(FocusGuardConfig.PREFS_NAME, Context.MODE_PRIVATE);
         String sessionId = prefs.getString(FocusGuardConfig.KEY_SESSION_ID, "");
         int count = prefs.getInt(FocusGuardConfig.KEY_DISTRACTION_COUNT, 0);
         long totalMs = prefs.getLong(FocusGuardConfig.KEY_DISTRACTION_TOTAL_MS, 0L);
         boolean unlockedEarly = prefs.getBoolean(FocusGuardConfig.KEY_UNLOCKED_EARLY, false);
-        if (unlockedEarly) {
-            prefs.edit().putBoolean(FocusGuardConfig.KEY_UNLOCKED_EARLY, false).apply();
+        boolean coopRequested = prefs.getBoolean(FocusGuardConfig.KEY_COOP_UNLOCK_REQUESTED, false);
+        if (unlockedEarly || coopRequested) {
+            SharedPreferences.Editor editor = prefs.edit();
+            if (unlockedEarly) editor.putBoolean(FocusGuardConfig.KEY_UNLOCKED_EARLY, false);
+            if (coopRequested) editor.putBoolean(FocusGuardConfig.KEY_COOP_UNLOCK_REQUESTED, false);
+            editor.apply();
         }
         JSObject ret = new JSObject();
         ret.put("sessionId", sessionId);
         ret.put("distractionCount", count);
         ret.put("distractionTotalMs", totalMs);
         ret.put("unlockedEarlyByPin", unlockedEarly);
+        ret.put("coopUnlockRequested", coopRequested);
         call.resolve(ret);
     }
 

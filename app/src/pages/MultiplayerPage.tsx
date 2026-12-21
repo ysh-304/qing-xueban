@@ -99,6 +99,10 @@ export function MultiplayerPage() {
               <button
                 type="button"
                 onClick={() => {
+                  if (mp.coopLockActive) {
+                    toast('共学双人联锁专注进行中，不可切换或重置服务器', 'warning');
+                    return;
+                  }
                   if (window.confirm('确定切换或重置共学服务端吗？本地学习记录完全保留。')) {
                     void mp.resetServerConfig();
                   }
@@ -157,6 +161,10 @@ export function MultiplayerPage() {
               <button
                 type="button"
                 onClick={() => {
+                  if (mp.coopLockActive) {
+                    toast('共学双人联锁专注进行中，不可退出小队', 'warning');
+                    return;
+                  }
                   if (window.confirm('确定退出当前小队吗？本地学习记录不受影响。')) {
                     void mp.leaveTeam();
                   }

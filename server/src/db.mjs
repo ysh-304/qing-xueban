@@ -8,6 +8,7 @@ import {
   INTERACTION_COOLDOWN_MS,
   MAX_ROOM_INTERACTIONS,
   MAX_ROOM_TEMPLATES,
+  UNLOCK_REQUEST_TTL_MS,
   VALID_INTERACTION_KINDS,
   generateId,
   generateRoomCode,
@@ -87,6 +88,9 @@ export class MultiplayerDb {
         target_duration_sec INTEGER NOT NULL DEFAULT 0,
         strict_mode INTEGER NOT NULL DEFAULT 0,
         force_lock INTEGER NOT NULL DEFAULT 0,
+        force_lock_enabled INTEGER NOT NULL DEFAULT 0,
+        leave_grace_sec INTEGER NOT NULL DEFAULT 20,
+        allowed_apps_json TEXT NOT NULL DEFAULT '[]',
         today_date_key TEXT NOT NULL DEFAULT '',
         today_minutes INTEGER NOT NULL DEFAULT 0,
         today_score INTEGER NOT NULL DEFAULT 0,
@@ -97,6 +101,25 @@ export class MultiplayerDb {
         updated_at INTEGER NOT NULL,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
+
+      CREATE TABLE IF NOT EXISTS unlock_requests (
+        id TEXT PRIMARY KEY,
+        room_code TEXT NOT NULL,
+        requester_id TEXT NOT NULL,
+        target_user_id TEXT NOT NULL,
+        action TEXT NOT NULL DEFAULT 'abandon',
+        session_id TEXT NOT NULL DEFAULT '',
+        reason TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        resolved_at INTEGER,
+        FOREIGN KEY (room_code) REFERENCES rooms(code) ON DELETE CASCADE,
+        FOREIGN KEY (requester_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (target_user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_unlock_requests_room_status
+        ON unlock_requests(room_code, status, created_at DESC);
 
       CREATE TABLE IF NOT EXISTS room_interactions (
         id TEXT PRIMARY KEY,
@@ -127,6 +150,20 @@ export class MultiplayerDb {
       CREATE INDEX IF NOT EXISTS idx_templates_room_time
         ON room_templates(room_code, created_at DESC);
     `);
+
+    // 兼容已有数据库文件的平滑列迁移
+    const cols = new Set(
+      this.db.prepare('PRAGMA table_info(member_presence)').all().map((c) => c.name),
+    );
+    if (!cols.has('leave_grace_sec')) {
+      this.db.exec('ALTER TABLE member_presence ADD COLUMN leave_grace_sec INTEGER NOT NULL DEFAULT 20;');
+    }
+    if (!cols.has('allowed_apps_json')) {
+      this.db.exec("ALTER TABLE member_presence ADD COLUMN allowed_apps_json TEXT NOT NULL DEFAULT '[]';");
+    }
+    if (!cols.has('force_lock_enabled')) {
+      this.db.exec('ALTER TABLE member_presence ADD COLUMN force_lock_enabled INTEGER NOT NULL DEFAULT 0;');
+    }
   }
 
   close() {
@@ -276,13 +313,14 @@ export class MultiplayerDb {
       .get(code, userId);
     if (!membership) throw new ApiError(404, '你不在此小队中');
 
+    const cancelledRequests = this.cancelPendingUnlockForUser(code, userId);
     this.db.prepare('DELETE FROM room_members WHERE room_code = ? AND user_id = ?').run(code, userId);
     const remaining = this.db
       .prepare('SELECT user_id FROM room_members WHERE room_code = ? ORDER BY joined_at ASC')
       .all(code);
     if (remaining.length === 0) {
       this.db.prepare('DELETE FROM rooms WHERE code = ?').run(code);
-      return { roomDeleted: true, nextOwnerId: null };
+      return { roomDeleted: true, nextOwnerId: null, cancelledRequests };
     }
     if (membership.role === 'owner') {
       const nextOwnerId = remaining[0].user_id;
@@ -292,9 +330,9 @@ export class MultiplayerDb {
       this.db
         .prepare('UPDATE rooms SET owner_id = ?, updated_at = ? WHERE code = ?')
         .run(nextOwnerId, Date.now(), code);
-      return { roomDeleted: false, nextOwnerId };
+      return { roomDeleted: false, nextOwnerId, cancelledRequests };
     }
-    return { roomDeleted: false, nextOwnerId: null };
+    return { roomDeleted: false, nextOwnerId: null, cancelledRequests };
   }
 
   kickMember(ownerId, rawCode, targetUserId) {
@@ -307,22 +345,25 @@ export class MultiplayerDb {
       .prepare('SELECT user_id FROM room_members WHERE room_code = ? AND user_id = ?')
       .get(code, targetUserId);
     if (!target) throw new ApiError(404, '该成员不在小队中');
+    const cancelledRequests = this.cancelPendingUnlockForUser(code, targetUserId);
     this.db.prepare('DELETE FROM room_members WHERE room_code = ? AND user_id = ?').run(code, targetUserId);
-    return { code, kickedUserId: targetUserId };
+    return { code, kickedUserId: targetUserId, cancelledRequests };
   }
 
   upsertPresence(userId, payload) {
     const now = Date.now();
     const todayDateKey = getLocalDateKey();
     const weekKey = payload.weekKey || getCurrentWeekKey();
+    const allowedAppsJson = JSON.stringify(payload.allowedAppNames ?? []);
     this.db
       .prepare(
         `INSERT INTO member_presence (
           user_id, status, task_title, subject_name, subject_color,
           started_at, target_duration_sec, strict_mode, force_lock,
+          force_lock_enabled, leave_grace_sec, allowed_apps_json,
           today_date_key, today_minutes, today_score, today_tasks_done,
           week_key, week_minutes, streak_days, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id) DO UPDATE SET
           status = excluded.status,
           task_title = excluded.task_title,
@@ -332,6 +373,9 @@ export class MultiplayerDb {
           target_duration_sec = excluded.target_duration_sec,
           strict_mode = excluded.strict_mode,
           force_lock = excluded.force_lock,
+          force_lock_enabled = excluded.force_lock_enabled,
+          leave_grace_sec = excluded.leave_grace_sec,
+          allowed_apps_json = excluded.allowed_apps_json,
           today_date_key = excluded.today_date_key,
           today_minutes = excluded.today_minutes,
           today_score = excluded.today_score,
@@ -351,6 +395,9 @@ export class MultiplayerDb {
         payload.targetDurationSec,
         payload.strictMode ? 1 : 0,
         payload.forceLock ? 1 : 0,
+        payload.forceLockEnabled ? 1 : 0,
+        payload.leaveGraceSec ?? 20,
+        allowedAppsJson,
         todayDateKey,
         payload.todayMinutes,
         payload.todayScore,
@@ -360,6 +407,191 @@ export class MultiplayerDb {
         payload.streakDays,
         now,
       );
+  }
+
+  expireStaleUnlockRequests(now = Date.now()) {
+    this.db
+      .prepare(
+        "UPDATE unlock_requests SET status = 'expired', resolved_at = ? WHERE status = 'pending' AND expires_at <= ?",
+      )
+      .run(now, now);
+  }
+
+  mapUnlockRequestRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      roomCode: row.room_code,
+      requesterId: row.requester_id,
+      requesterNickname: row.requester_nickname ?? '队友',
+      requesterAvatarColor: row.requester_avatar_color ?? '#2563EB',
+      targetUserId: row.target_user_id,
+      targetNickname: row.target_nickname ?? '队友',
+      action: row.action,
+      sessionId: row.session_id,
+      reason: row.reason,
+      status: row.status,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      resolvedAt: row.resolved_at ?? null,
+    };
+  }
+
+  getUnlockRequestById(requestId) {
+    const row = this.db
+      .prepare(
+        `SELECT r.*,
+                ru.nickname AS requester_nickname, ru.avatar_color AS requester_avatar_color,
+                tu.nickname AS target_nickname
+         FROM unlock_requests r
+         JOIN users ru ON ru.id = r.requester_id
+         JOIN users tu ON tu.id = r.target_user_id
+         WHERE r.id = ?`,
+      )
+      .get(requestId);
+    return this.mapUnlockRequestRow(row);
+  }
+
+  cancelPendingUnlockForUser(rawCode, userId) {
+    const code = normalizeRoomCode(rawCode);
+    const now = Date.now();
+    const rows = this.db
+      .prepare(
+        "SELECT id FROM unlock_requests WHERE room_code = ? AND status = 'pending' AND (requester_id = ? OR target_user_id = ?)",
+      )
+      .all(code, userId, userId);
+    if (rows.length === 0) return [];
+    const results = [];
+    for (const r of rows) {
+      this.db
+        .prepare("UPDATE unlock_requests SET status = 'cancelled', resolved_at = ? WHERE id = ?")
+        .run(now, r.id);
+      const mapped = this.getUnlockRequestById(r.id);
+      if (mapped) results.push(mapped);
+    }
+    return results;
+  }
+
+  createUnlockRequest(requesterId, rawCode, { targetUserId, action, sessionId, reason }) {
+    const code = normalizeRoomCode(rawCode);
+    const now = Date.now();
+    this.expireStaleUnlockRequests(now);
+
+    const requesterMember = this.db
+      .prepare('SELECT user_id FROM room_members WHERE room_code = ? AND user_id = ?')
+      .get(code, requesterId);
+    if (!requesterMember) throw new ApiError(403, '你不在该小队中');
+
+    const memberCnt =
+      this.db.prepare('SELECT COUNT(*) AS cnt FROM room_members WHERE room_code = ?').get(code)?.cnt ?? 0;
+    if (memberCnt < 2) throw new ApiError(400, '小队当前少于 2 人，无需发起联锁解锁');
+
+    if (targetUserId === requesterId) {
+      throw new ApiError(400, '不能邀请自己协助解锁，请指定 1 位队友');
+    }
+    const targetMember = this.db
+      .prepare('SELECT user_id FROM room_members WHERE room_code = ? AND user_id = ?')
+      .get(code, targetUserId);
+    if (!targetMember) throw new ApiError(404, '所选队友不在当前小队中');
+
+    // 若申请人已有旧的待审批申请，自动撤回并通知旧受邀人清理卡片
+    const oldRows = this.db
+      .prepare(
+        "SELECT id FROM unlock_requests WHERE room_code = ? AND requester_id = ? AND status = 'pending'",
+      )
+      .all(code, requesterId);
+    const cancelledRequests = [];
+    for (const old of oldRows) {
+      this.db
+        .prepare("UPDATE unlock_requests SET status = 'cancelled', resolved_at = ? WHERE id = ?")
+        .run(now, old.id);
+      const mapped = this.getUnlockRequestById(old.id);
+      if (mapped) cancelledRequests.push(mapped);
+    }
+
+    const id = generateId('ulr');
+    const expiresAt = now + UNLOCK_REQUEST_TTL_MS;
+    this.db
+      .prepare(
+        `INSERT INTO unlock_requests (
+          id, room_code, requester_id, target_user_id, action, session_id, reason, status, created_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      )
+      .run(id, code, requesterId, targetUserId, action, sessionId, reason, now, expiresAt);
+
+    return {
+      request: this.getUnlockRequestById(id),
+      cancelledRequests,
+    };
+  }
+
+  respondUnlockRequest(targetUserId, rawCode, requestId, decision) {
+    const code = normalizeRoomCode(rawCode);
+    const now = Date.now();
+    this.expireStaleUnlockRequests(now);
+
+    const row = this.db
+      .prepare('SELECT * FROM unlock_requests WHERE id = ? AND room_code = ?')
+      .get(requestId, code);
+    if (!row) throw new ApiError(404, '解锁申请不存在或已失效');
+    if (row.target_user_id !== targetUserId) {
+      throw new ApiError(403, '仅被邀请的指定队友可以审批该解锁申请');
+    }
+    if (row.status !== 'pending') {
+      throw new ApiError(409, '该解锁申请已处理或已过期');
+    }
+    const nextStatus = decision === 'approve' ? 'approved' : 'rejected';
+    this.db
+      .prepare('UPDATE unlock_requests SET status = ?, resolved_at = ? WHERE id = ?')
+      .run(nextStatus, now, requestId);
+    return this.getUnlockRequestById(requestId);
+  }
+
+  cancelUnlockRequest(requesterId, rawCode, requestId) {
+    const code = normalizeRoomCode(rawCode);
+    const now = Date.now();
+    this.expireStaleUnlockRequests(now);
+
+    const row = this.db
+      .prepare('SELECT * FROM unlock_requests WHERE id = ? AND room_code = ?')
+      .get(requestId, code);
+    if (!row) throw new ApiError(404, '解锁申请不存在');
+    if (row.requester_id !== requesterId) {
+      throw new ApiError(403, '只有申请人可以撤回该解锁申请');
+    }
+    if (row.status !== 'pending') {
+      return this.getUnlockRequestById(requestId);
+    }
+    this.db
+      .prepare("UPDATE unlock_requests SET status = 'cancelled', resolved_at = ? WHERE id = ?")
+      .run(now, requestId);
+    return this.getUnlockRequestById(requestId);
+  }
+
+  getUserUnlockRequests(userId, rawCode) {
+    if (!rawCode) return [];
+    const code = normalizeRoomCode(rawCode);
+    const now = Date.now();
+    this.expireStaleUnlockRequests(now);
+    const recentCutoff = now - 3 * 60_000;
+    const rows = this.db
+      .prepare(
+        `SELECT r.*,
+                ru.nickname AS requester_nickname, ru.avatar_color AS requester_avatar_color,
+                tu.nickname AS target_nickname
+         FROM unlock_requests r
+         JOIN users ru ON ru.id = r.requester_id
+         JOIN users tu ON tu.id = r.target_user_id
+         WHERE r.room_code = ?
+           AND (
+             (r.status = 'pending' AND (r.requester_id = ? OR r.target_user_id = ?))
+             OR (r.requester_id = ? AND r.status IN ('approved', 'rejected') AND r.resolved_at >= ?)
+           )
+         ORDER BY r.created_at DESC
+         LIMIT 20`,
+      )
+      .all(code, userId, userId, userId, recentCutoff);
+    return rows.map((row) => this.mapUnlockRequestRow(row));
   }
 
   createInteraction(fromUserId, rawCode, { toUserId, kind, message }) {
@@ -514,6 +746,7 @@ export class MultiplayerDb {
         `SELECT rm.role, rm.joined_at, u.id, u.nickname, u.avatar_color,
                 p.status, p.task_title, p.subject_name, p.subject_color,
                 p.started_at, p.target_duration_sec, p.strict_mode, p.force_lock,
+                p.force_lock_enabled, p.leave_grace_sec, p.allowed_apps_json,
                 p.today_date_key, p.today_minutes, p.today_score, p.today_tasks_done,
                 p.week_key, p.week_minutes, p.streak_days, p.updated_at AS presence_updated_at
          FROM room_members rm
@@ -527,6 +760,15 @@ export class MultiplayerDb {
     const members = memberRows.map((row) => {
       const sameDay = row.today_date_key === todayKey;
       const sameWeek = row.week_key === currentWeekKey;
+      let allowedAppNames = [];
+      if (row.allowed_apps_json) {
+        try {
+          const parsed = JSON.parse(row.allowed_apps_json);
+          if (Array.isArray(parsed)) allowedAppNames = parsed.filter((s) => typeof s === 'string');
+        } catch {
+          allowedAppNames = [];
+        }
+      }
       return {
         userId: row.id,
         nickname: row.nickname,
@@ -543,6 +785,9 @@ export class MultiplayerDb {
           targetDurationSec: row.target_duration_sec ?? 0,
           strictMode: Boolean(row.strict_mode),
           forceLock: Boolean(row.force_lock),
+          forceLockEnabled: Boolean(row.force_lock_enabled ?? row.force_lock),
+          leaveGraceSec: row.leave_grace_sec ?? 20,
+          allowedAppNames,
           todayMinutes: sameDay ? (row.today_minutes ?? 0) : 0,
           todayScore: sameDay ? (row.today_score ?? 0) : 0,
           todayTasksDone: sameDay ? (row.today_tasks_done ?? 0) : 0,

@@ -81,6 +81,17 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         if (inst != null) inst.handler.post(inst::stopGuardCleanly);
     }
 
+    public static void updateCoopLockRequired(boolean required) {
+        FocusGuardService inst = sInstance;
+        if (inst == null || !inst.isRunning) return;
+        inst.handler.post(() -> {
+            if (inst.config == null) return;
+            inst.config.coopLockRequired = required;
+            inst.config.saveActiveState(inst);
+            inst.overlayController.updateCoopLockMode(required);
+        });
+    }
+
     public static void onAccessibilityPackageChanged(String pkg, String cls) {
         FocusGuardService inst = sInstance;
         if (inst == null || !inst.isRunning) return;
@@ -542,6 +553,16 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         }
         onReturnToApp();
         stopGuardCleanly();
+    }
+
+    @Override
+    public void onRequestCoopUnlock() {
+        // 联锁模式严禁停止守护：仅标记拉起轻学伴发起定向双人解锁申请
+        if (config != null) {
+            config.coopUnlockRequested = true;
+            config.persistStats(this);
+        }
+        onReturnToApp();
     }
 
     @Override
