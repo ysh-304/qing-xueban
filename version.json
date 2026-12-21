@@ -1,8 +1,8 @@
 {
-    "version":  "2.6.0",
+    "version":  "2.7.0",
     "publishedAt":  "2026-12-21",
-    "notes":  "全项目前后端模块化重构整合与代码瘦身（零功能改动）：拆分超大上下文、仓储、路由与页面组件，提取共享锁机弹窗组并清理死代码与重复逻辑",
-    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v2.6.0/QingXueBan-v2.6.0.apk",
-    "apkSha256":  "d2cdf2a876a6736cce73c5212eda3c36379155d8cbf9203a5b83d6b0076bfef5",
-    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v2.6.0"
+    "notes":  "全链路安全与体验漏洞修复：封堵断网/覆盖备份绕过双人联锁与退房密码、安卓原生单调时钟防改系统时间破锁、服务端禁房主误退与闲置房自动回收防503、HTTP 413即时截断与限流上限、备份先验后清防丢数据、修复全应用滚屏弹窗裁切",
+    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v2.7.0/QingXueBan-v2.7.0.apk",
+    "apkSha256":  "b093f5a48fe7a8ec74a6414fcd69d89c3a6e54106d60b7a45083dad3f17a3879",
+    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v2.7.0"
 }
