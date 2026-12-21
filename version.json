@@ -1,8 +1,8 @@
 {
-    "version":  "2.3.0",
+    "version":  "2.4.0",
     "publishedAt":  "2026-12-21",
-    "notes":  "1. 多人共学后端模块化拆分与安全加固：统一东八区时区、SQLite 事务原子性、防强锁退队/踢人绕过、解锁冷却与 IP 限流；2. Android 原生守护与更新器加固：开机恢复、分屏检测、输入法/语音助手白名单精化、冷却持久化与 APK 五重安全校验；3. 前端深度性能优化与体验修复：隔离 2Hz 专注时钟消除全树重渲染、按需懒加载与拆包、备份敏感凭证脱敏与多项交互细节修复",
-    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v2.3.0/QingXueBan-v2.3.0.apk",
-    "apkSha256":  "49701ba1b79b103710080cf67bb0555a0a76118916dce712224e21c8a8e24e9a",
-    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v2.3.0"
+    "notes":  "1. 重构共学界面为极简模式：移除排行榜、共享模板、全队周目标与催学/加油/咖啡动态，一屏聚焦组队与全组同步专注；2. 新增全组统一专注模式：队长统一设定模式、时长、严格/强制锁机与切屏宽限并一键全队同步开卷，全员实时同频倒计时（晚进可一键加入剩余时长）；3. 组内强制规则一致性：进组后个人专注与待办启动同步锁定全组规则不可私自降级，强锁轮次防队长单方强停绕过双人联锁",
+    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v2.4.0/QingXueBan-v2.4.0.apk",
+    "apkSha256":  "b0af87f041e213c1b3842a04ea76c8790e3bcd1a937f2a69e0da58b297ef47ea",
+    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v2.4.0"
 }
