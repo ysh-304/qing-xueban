@@ -11,6 +11,7 @@ const ACTION_TEXT: Record<UnlockAction, string> = {
   pause: '暂停专注',
   finish: '提前结算',
   abandon: '放弃专注',
+  leave_room: '退出共学房间',
 };
 
 /** 仅向被定向点名邀请的队友展示全局顶部提醒条与纯数字密码审批窗 */
@@ -36,7 +37,9 @@ export function CoopApprovalBanner() {
           <div className="flex min-w-0 items-center gap-2 text-xs text-amber-950 dark:text-amber-100">
             <LockKeyhole className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <span className="truncate font-semibold">
-              {first.requesterNickname} 邀请你输密码协助「{ACTION_TEXT[first.action]}」
+              {first.action === 'leave_room'
+                ? `${first.requesterNickname} 申请退出共学房间，请输密码审批`
+                : `${first.requesterNickname} 邀请你输密码协助「${ACTION_TEXT[first.action]}」`}
             </span>
           </div>
           <button
@@ -52,7 +55,7 @@ export function CoopApprovalBanner() {
       <ModalShell
         open={Boolean(reviewing) && !pinModalOpen}
         onClose={() => setReviewing(null)}
-        title="协助队友解锁申请"
+        title={reviewing?.action === 'leave_room' ? '审批成员退房申请' : '协助队友解锁申请'}
         maxWidthClass="max-w-sm"
       >
         {reviewing && (

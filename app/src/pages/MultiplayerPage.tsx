@@ -23,7 +23,9 @@ import { CoopUnlockModal } from '../components/focus/CoopUnlockModal';
 import { AllowedAppsModal } from '../components/AllowedAppsModal';
 import { ModalShell } from '../components/ModalShell';
 import { DEFAULT_MP_SERVER_URL, resolveInitialServerUrl } from '../utils/multiplayerApi';
+import { generateRandomPin } from '../utils/focusGuard';
 import type { RoomFocusConfig } from '../types/multiplayer';
+import type { UnlockAction } from '../types/multiplayer';
 
 export function MultiplayerPage() {
   const { settings, toast } = useAppData();
@@ -42,8 +44,9 @@ export function MultiplayerPage() {
   const [pinSetupOpen, setPinSetupOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<'pause' | 'finish' | 'abandon' | null>(null);
   const [coopUnlockOpen, setCoopUnlockOpen] = useState(false);
-  const [coopUnlockAction, setCoopUnlockAction] = useState<'pause' | 'finish' | 'abandon'>('abandon');
-  const [pendingPinIntent, setPendingPinIntent] = useState<'none' | 'join_round' | 'start_round'>('none');
+  const [coopUnlockAction, setCoopUnlockAction] = useState<UnlockAction>('abandon');
+  const [leaveRoomRandomPin, setLeaveRoomRandomPin] = useState('');
+  const [pendingPinIntent, setPendingPinIntent] = useState<'none' | 'join_round' | 'start_round' | 'leave_room'>('none');
   const pendingStartCfgRef = useRef<RoomFocusConfig | null>(null);
 
   // 若收到需要强锁密码的全队同步开卷信号，自动弹出个人密码设置
@@ -64,6 +67,9 @@ export function MultiplayerPage() {
       mp.joinActiveGroupRound();
     } else if (intent === 'start_round' && startCfg) {
       void mp.startGroupFocus(startCfg);
+    } else if (intent === 'leave_room') {
+      setCoopUnlockAction('leave_room');
+      setCoopUnlockOpen(true);
     }
   }, [mp.joinActiveGroupRound, mp.startGroupFocus, pendingPinIntent, settings.focusLockPin]);
 
@@ -173,11 +179,15 @@ export function MultiplayerPage() {
               <button
                 type="button"
                 onClick={() => {
-                  if (mp.coopLockActive) {
-                    toast('共学双人联锁专注进行中，不可切换或重置服务器', 'warning');
+                  if (!isOwner && mp.snapshot && mp.snapshot.members.length >= 2) {
+                    toast('普通成员退出房间需先向任意 1 位队友发起双人密码申请，退房后再切换服务器', 'warning');
                     return;
                   }
-                  if (window.confirm('确定切换或重置共学服务端吗？本地学习记录完全保留。')) {
+                  const confirmMsg =
+                    isOwner && mp.snapshot
+                      ? '你当前是房主，切换或重置服务器将先关闭当前共学房间并让全员退出，确定继续吗？'
+                      : '确定切换或重置共学服务端吗？本地学习记录完全保留。';
+                  if (window.confirm(confirmMsg)) {
                     void mp.resetServerConfig();
                   }
                 }}
@@ -291,22 +301,54 @@ export function MultiplayerPage() {
                     设置
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (mp.coopLockActive) {
-                      toast('共学双人联锁专注进行中，不可退出小队', 'warning');
-                      return;
-                    }
-                    if (window.confirm('确定退出当前小队吗？本地学习记录不受影响。')) {
-                      void mp.leaveTeam();
-                    }
-                  }}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:border-rose-300 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  退出
-                </button>
+                {isOwner ? (
+                  <button
+                    type="button"
+                    disabled={mp.loading}
+                    onClick={() => {
+                      if (window.confirm('确定关闭整个共学房间吗？所有成员将立即退出房间，本地学习记录完全保留。')) {
+                        void mp.closeTeam();
+                      }
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800/70 dark:bg-rose-950/50 dark:text-rose-300"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    关闭房间
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={mp.loading}
+                    onClick={() => {
+                      if (!mp.snapshot || mp.snapshot.members.length < 2) {
+                        if (window.confirm('确定退出当前共学房间吗？本地学习记录不受影响。')) {
+                          void mp.leaveTeam();
+                        }
+                        return;
+                      }
+                      if (mp.outgoingUnlockRequest?.action === 'leave_room') {
+                        setCoopUnlockAction('leave_room');
+                        setCoopUnlockOpen(true);
+                        return;
+                      }
+                      if (pinMode === 'custom' && !settings.focusLockPin) {
+                        toast('退出房间需双人密码验证，请先设置你的 4~6 位纯数字密码', 'warning');
+                        setPendingPinIntent('leave_room');
+                        setPinSetupOpen(true);
+                        return;
+                      }
+                      if (pinMode === 'random' && !(active?.forceLock && active.activeLockPin)) {
+                        setLeaveRoomRandomPin(generateRandomPin(6));
+                      }
+                      setCoopUnlockAction('leave_room');
+                      setCoopUnlockOpen(true);
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:border-amber-300 hover:text-amber-700 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    {mp.outgoingUnlockRequest?.action === 'leave_room' ? '退房审批中' : '申请退出'}
+                  </button>
+                )}
               </div>
             </div>
           </section>
@@ -494,14 +536,24 @@ export function MultiplayerPage() {
         }}
       />
 
-      {active && mp.snapshot && mp.user && (
+      {(active || coopUnlockAction === 'leave_room') && mp.snapshot && mp.user && (
         <CoopUnlockModal
           open={coopUnlockOpen}
           action={coopUnlockAction}
-          sessionId={active.sessionId}
-          expectedPin={active.activeLockPin ?? ''}
-          pinMode={active.activeLockPinMode ?? 'custom'}
-          lockMotto={active.lockMotto ?? guard.lockMotto}
+          sessionId={active?.sessionId || 'leave_room'}
+          expectedPin={
+            coopUnlockAction === 'leave_room'
+              ? active?.forceLock && active.activeLockPin
+                ? active.activeLockPin
+                : pinMode === 'random'
+                  ? leaveRoomRandomPin
+                  : settings.focusLockPin ?? ''
+              : active?.activeLockPin ?? ''
+          }
+          pinMode={
+            active?.forceLock ? active.activeLockPinMode ?? 'custom' : pinMode
+          }
+          lockMotto={active?.lockMotto ?? guard.lockMotto}
           members={mp.snapshot.members}
           currentUserId={mp.user.id}
           pendingRequest={mp.outgoingUnlockRequest}

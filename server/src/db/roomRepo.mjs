@@ -21,7 +21,6 @@ import {
 } from '../protocol.mjs';
 import { runInTransaction } from './schema.mjs';
 
-const ACTIVE_FORCE_LOCK_MAX_AGE_MS = 2 * 3600_000;
 const STALE_OFFLINE_FOCUS_MS = 2 * 3600_000;
 const TIMED_FOCUS_GRACE_MS = 10 * 60_000;
 
@@ -69,21 +68,6 @@ function mapActiveRound(roomRow, now = Date.now()) {
     endsAt,
     startedBy: roomRow.active_round_started_by ?? roomRow.owner_id,
   };
-}
-
-function isUserCurrentlyForceLocked(db, userId, now = Date.now()) {
-  const row = db
-    .prepare(
-      'SELECT status, force_lock, started_at, target_duration_sec, updated_at FROM member_presence WHERE user_id = ?',
-    )
-    .get(userId);
-  if (!row || row.status !== 'focusing' || !row.force_lock) return false;
-  if (!row.updated_at || now - row.updated_at > ACTIVE_FORCE_LOCK_MAX_AGE_MS) return false;
-  if (row.target_duration_sec > 0 && row.started_at > 0) {
-    const endAt = row.started_at + row.target_duration_sec * 1000;
-    if (now > endAt) return false;
-  }
-  return true;
 }
 
 /** 用户、小队房间、实时状态、互动与模板仓储 */
@@ -399,16 +383,6 @@ export class RoomRepo {
         return { code, stoppedRoundId: null };
       }
 
-      const memberIds = this.getRoomMemberIds(code);
-      if (
-        activeRound.forceLock &&
-        (!activeRound.endsAt || activeRound.endsAt > now) &&
-        memberIds.length >= 2 &&
-        memberIds.some((mid) => isUserCurrentlyForceLocked(this.db, mid, now))
-      ) {
-        throw new ApiError(409, '全队强制锁机进行中，不可直接结束本轮；如需提前退出请走双人联锁密码解锁');
-      }
-
       this.db
         .prepare(
           `UPDATE rooms SET
@@ -422,6 +396,28 @@ export class RoomRepo {
     });
   }
 
+  closeRoom(ownerId, rawCode) {
+    return runInTransaction(this.db, () => {
+      const code = normalizeRoomCode(rawCode);
+      const membership = this.db
+        .prepare('SELECT role FROM room_members WHERE room_code = ? AND user_id = ?')
+        .get(code, ownerId);
+      if (!membership) throw new ApiError(403, '你不在该小队中');
+
+      const room = this.db.prepare('SELECT * FROM rooms WHERE code = ?').get(code);
+      if (!room) throw new ApiError(404, '小队不存在');
+      if (room.owner_id !== ownerId) {
+        throw new ApiError(403, '只有房主可以关闭整个房间');
+      }
+
+      const memberIds = this.getRoomMemberIds(code);
+      const ownerRow = this.db.prepare('SELECT nickname FROM users WHERE id = ?').get(ownerId);
+      const closedByNickname = ownerRow?.nickname ?? '房主';
+      this.db.prepare('DELETE FROM rooms WHERE code = ?').run(code);
+      return { code, memberIds, closedByUserId: ownerId, closedByNickname };
+    });
+  }
+
   leaveRoom(userId, rawCode) {
     return runInTransaction(this.db, () => {
       const code = normalizeRoomCode(rawCode);
@@ -432,8 +428,18 @@ export class RoomRepo {
 
       const memberCnt =
         this.db.prepare('SELECT COUNT(*) AS cnt FROM room_members WHERE room_code = ?').get(code)?.cnt ?? 0;
-      if (memberCnt >= 2 && isUserCurrentlyForceLocked(this.db, userId)) {
-        throw new ApiError(409, '强制锁机联锁进行中，请先完成或由队友协助解锁后再退出');
+      if (membership.role === 'owner') {
+        const closed = this.closeRoom(userId, code);
+        return {
+          roomDeleted: true,
+          nextOwnerId: null,
+          cancelledRequests: [],
+          closedMemberIds: closed.memberIds,
+          closedByNickname: closed.closedByNickname,
+        };
+      }
+      if (memberCnt >= 2) {
+        throw new ApiError(403, '退出房间需向房间内任意 1 位队友发起双人密码验证申请');
       }
 
       const cancelledRequests = this.unlockRepo.cancelPendingUnlockForUser(code, userId);
@@ -443,19 +449,8 @@ export class RoomRepo {
         .all(code);
       if (remaining.length === 0) {
         this.db.prepare('DELETE FROM rooms WHERE code = ?').run(code);
-        return { roomDeleted: true, nextOwnerId: null, cancelledRequests };
       }
-      if (membership.role === 'owner') {
-        const nextOwnerId = remaining[0].user_id;
-        this.db
-          .prepare('UPDATE room_members SET role = ? WHERE room_code = ? AND user_id = ?')
-          .run('owner', code, nextOwnerId);
-        this.db
-          .prepare('UPDATE rooms SET owner_id = ?, updated_at = ? WHERE code = ?')
-          .run(nextOwnerId, Date.now(), code);
-        return { roomDeleted: false, nextOwnerId, cancelledRequests };
-      }
-      return { roomDeleted: false, nextOwnerId: null, cancelledRequests };
+      return { roomDeleted: remaining.length === 0, nextOwnerId: null, cancelledRequests };
     });
   }
 
@@ -475,12 +470,6 @@ export class RoomRepo {
         .prepare('SELECT user_id FROM room_members WHERE room_code = ? AND user_id = ?')
         .get(code, targetUserId);
       if (!target) throw new ApiError(404, '该成员不在小队中');
-
-      const memberCnt =
-        this.db.prepare('SELECT COUNT(*) AS cnt FROM room_members WHERE room_code = ?').get(code)?.cnt ?? 0;
-      if (memberCnt <= 2 && isUserCurrentlyForceLocked(this.db, ownerId)) {
-        throw new ApiError(409, '你当前处于双人联锁锁机中，不可移出唯一队友');
-      }
 
       const cancelledRequests = this.unlockRepo.cancelPendingUnlockForUser(code, targetUserId);
       this.db.prepare('DELETE FROM room_members WHERE room_code = ? AND user_id = ?').run(code, targetUserId);

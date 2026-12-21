@@ -317,7 +317,7 @@ export function GroupFocusPanel(props: GroupFocusPanelProps) {
             </div>
           )}
 
-          {isOwner && activeRoundValid && !(activeRound?.forceLock && coopLockAvailable) && (
+          {isOwner && activeRoundValid && (
             <button
               type="button"
               disabled={loading}

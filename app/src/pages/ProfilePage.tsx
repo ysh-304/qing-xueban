@@ -137,15 +137,29 @@ export function ProfilePage({
         roomCode={mp.snapshot?.room.code || settings.multiplayerRoomCode || ''}
         connectionState={mp.connectionState}
         disableReason={
-          mp.coopLockActive ? '共学双人联锁专注进行中，解锁或到点后才能关闭多人模式' : undefined
+          mp.snapshot && !mp.isOwner && mp.snapshot.members.length >= 2
+            ? '当前在共学房间内，请先在「共学」页发起双人密码退房后再关闭多人模式'
+            : undefined
         }
         onToggle={(next) => {
-          if (!next && mp.coopLockActive) {
-            toast('共学双人联锁专注进行中，不可关闭多人模式', 'warning');
-            return;
-          }
-          void updateSettings({ multiplayerEnabled: next });
-          toast(next ? '已开启多人共学模式，可前往「共学」页连接小队' : '已切回 100% 纯净单人离线模式', 'info');
+          void (async () => {
+            if (!next && mp.snapshot && !mp.isOwner && mp.snapshot.members.length >= 2) {
+              toast('当前在共学房间内，请先发起双人密码退房后再关闭多人模式', 'warning');
+              return;
+            }
+            if (!next && mp.isOwner && mp.snapshot) {
+              if (
+                mp.snapshot.members.length >= 2 &&
+                !window.confirm('你当前是共学房主，关闭多人模式将直接关闭当前房间并让全员退出，确定吗？')
+              ) {
+                return;
+              }
+              const closed = await mp.closeTeam();
+              if (!closed) return;
+            }
+            await updateSettings({ multiplayerEnabled: next });
+            toast(next ? '已开启多人共学模式，可前往「共学」页连接小队' : '已切回 100% 纯净单人离线模式', 'info');
+          })();
         }}
         onEnterMultiplayer={() => setActiveTab('multiplayer')}
       />

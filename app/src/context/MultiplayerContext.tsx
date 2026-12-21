@@ -10,6 +10,7 @@ import type {
   UnlockRequest,
 } from '../types/multiplayer';
 import {
+  closeRoom,
   computeGroupRoundTiming,
   computeLocalStudyStats,
   createRoom,
@@ -50,6 +51,7 @@ interface MultiplayerContextValue {
   errorText: string;
   user: MultiplayerUser | null;
   snapshot: RoomSnapshot | null;
+  isOwner: boolean;
   roomFocusConfig: RoomFocusConfig | null;
   activeGroupRound: RoomActiveRound | null;
   serverOffsetMs: number;
@@ -89,10 +91,11 @@ interface MultiplayerContextValue {
   startGroupFocus: (focusConfig?: Partial<RoomFocusConfig>) => Promise<'started' | 'need_pin' | 'failed'>;
   stopGroupFocus: () => Promise<boolean>;
   joinActiveGroupRound: (roundOverride?: RoomActiveRound) => 'joined' | 'need_pin' | 'skipped';
+  closeTeam: () => Promise<boolean>;
   leaveTeam: () => Promise<boolean>;
   kickTeammate: (userId: string) => Promise<boolean>;
   refreshRoom: () => Promise<void>;
-  resetServerConfig: () => Promise<void>;
+  resetServerConfig: () => Promise<boolean>;
 }
 
 const MultiplayerContext = createContext<MultiplayerContextValue | null>(null);
@@ -109,7 +112,7 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
     updateSettings,
     toast,
   } = useAppData();
-  const { active, startFocus, finishNow, setActiveCoopLockRequired } = useFocus();
+  const { active, startFocus, exitGroupLockOnRoomEnded, setActiveCoopLockRequired } = useFocus();
 
   const enabled = Boolean(settings.multiplayerEnabled);
   const serverUrl = settings.multiplayerServerUrl ?? '';
@@ -124,23 +127,26 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
 
   const activeRef = useRef(active);
   const settingsRef = useRef(settings);
+  const userRef = useRef(user);
   const snapshotRef = useRef(snapshot);
   const serverOffsetMsRef = useRef(serverOffsetMs);
   const handledRoundIdsRef = useRef<Set<string>>(new Set());
+  const localStoppedRoundIdsRef = useRef<Set<string>>(new Set());
   const updateSettingsRef = useRef(updateSettings);
   const toastRef = useRef(toast);
   const startFocusRef = useRef(startFocus);
-  const finishNowRef = useRef(finishNow);
+  const exitGroupLockRef = useRef(exitGroupLockOnRoomEnded);
   const stopReconnectRef = useRef<() => void>(() => {});
 
   activeRef.current = active;
   settingsRef.current = settings;
+  userRef.current = user;
   snapshotRef.current = snapshot;
   serverOffsetMsRef.current = serverOffsetMs;
   updateSettingsRef.current = updateSettings;
   toastRef.current = toast;
   startFocusRef.current = startFocus;
-  finishNowRef.current = finishNow;
+  exitGroupLockRef.current = exitGroupLockOnRoomEnded;
 
   const applySnapshot = useCallback((next: RoomSnapshot | null) => {
     setSnapshot(next);
@@ -220,8 +226,8 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
       applySnapshot(nextSnapshot);
       if (handledRoundIdsRef.current.has(round.id) || activeRef.current) return;
       const res = joinActiveGroupRound(round);
-      if (res === 'joined') {
-        toastRef.current('队长已发起全队专注，已为你同步进入倒计时', 'success');
+      if (res === 'joined' && round.startedBy !== userRef.current?.id) {
+        toastRef.current('房主已发起全队专注，已为你同步进入倒计时', 'success');
       }
     },
     [applySnapshot, joinActiveGroupRound],
@@ -230,13 +236,60 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
   const handleGroupFocusStopped = useCallback(
     (roundId: string | null, nextSnapshot: RoomSnapshot) => {
       applySnapshot(nextSnapshot);
-      const curActive = activeRef.current;
-      if (roundId && curActive && curActive.groupRoundId === roundId && !curActive.forceLock) {
-        finishNowRef.current();
-        toastRef.current('队长已结束本轮全队专注', 'info');
+      const isLocalStop = Boolean(roundId && localStoppedRoundIdsRef.current.delete(roundId));
+      if (roundId && activeRef.current?.groupRoundId === roundId) {
+        exitGroupLockRef.current();
+        if (!isLocalStop) {
+          toastRef.current('房主已结束本轮全队专注', 'info');
+        }
       }
     },
     [applySnapshot],
+  );
+
+  const handleRoomClosed = useCallback(
+    (_roomCode: string, closedByUserId: string, closedByNickname: string) => {
+      applySnapshot(null);
+      setPendingPinJoinRound(null);
+      coop.clearUnlockRequests();
+      exitGroupLockRef.current();
+      void updateSettingsRef.current({ multiplayerRoomCode: '' });
+      if (closedByUserId !== userRef.current?.id) {
+        toastRef.current(`房主「${closedByNickname}」已关闭共学房间，全员已退出`, 'info');
+      }
+    },
+    [applySnapshot, coop.clearUnlockRequests],
+  );
+
+  const handleKicked = useCallback(
+    (roomCode: string) => {
+      applySnapshot(null);
+      setPendingPinJoinRound(null);
+      coop.clearUnlockRequests();
+      exitGroupLockRef.current();
+      void updateSettingsRef.current({ multiplayerRoomCode: '' });
+      toastRef.current(`你已被房主移出共学房间 ${roomCode}`, 'warning');
+    },
+    [applySnapshot, coop.clearUnlockRequests],
+  );
+
+  const handleUnlockResolved = useCallback(
+    (req: UnlockRequest) => {
+      coop.upsertUnlockRequest(req);
+      if (
+        req.requesterId === userRef.current?.id &&
+        req.action === 'leave_room' &&
+        req.status === 'approved'
+      ) {
+        applySnapshot(null);
+        setPendingPinJoinRound(null);
+        coop.clearUnlockRequests();
+        exitGroupLockRef.current();
+        void updateSettingsRef.current({ multiplayerRoomCode: '' });
+        toastRef.current(`${req.targetNickname} 已输密码同意，你已退出该共学房间`, 'success');
+      }
+    },
+    [applySnapshot, coop.clearUnlockRequests, coop.upsertUnlockRequest],
   );
 
   const buildCurrentPresence = useCallback((): PresenceReportPayload => {
@@ -305,10 +358,15 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
     setLoading(true);
     setErrorText('');
     try {
+      const hadRoomBefore = Boolean(snapshotRef.current);
       const me = await fetchMe(serverUrl, token);
       setUser(me.user);
       applySnapshot(me.snapshot);
       coop.replaceUnlockRequests(Array.isArray(me.unlockRequests) ? me.unlockRequests : []);
+      if (hadRoomBefore && !me.snapshot) {
+        setPendingPinJoinRound(null);
+        exitGroupLockRef.current();
+      }
       if (me.snapshot?.room.code !== settings.multiplayerRoomCode) {
         await updateSettingsRef.current({ multiplayerRoomCode: me.snapshot?.room.code ?? '' });
       }
@@ -362,10 +420,12 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
     onResetLocalRoom: handleResetLocalRoom,
     onClearRoomState: handleClearRoomState,
     onUnlockRequest: coop.upsertUnlockRequest,
-    onUnlockResolved: coop.upsertUnlockRequest,
+    onUnlockResolved: handleUnlockResolved,
     onUnlockSync: coop.replaceUnlockRequests,
     onGroupFocusStarted: handleGroupFocusStarted,
     onGroupFocusStopped: handleGroupFocusStopped,
+    onRoomClosed: handleRoomClosed,
+    onKicked: handleKicked,
     toast,
   });
   stopReconnectRef.current = conn.stopReconnect;
@@ -538,13 +598,12 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
     setLoading(true);
     try {
       const res = await stopRoomGroupFocus(serverUrl, token, snapshot.room.code);
+      if (res.stoppedRoundId) {
+        localStoppedRoundIdsRef.current.add(res.stoppedRoundId);
+      }
       applySnapshot(res.snapshot);
-      if (
-        res.stoppedRoundId &&
-        activeRef.current?.groupRoundId === res.stoppedRoundId &&
-        !activeRef.current.forceLock
-      ) {
-        finishNowRef.current();
+      if (res.stoppedRoundId && activeRef.current?.groupRoundId === res.stoppedRoundId) {
+        exitGroupLockRef.current();
       }
       toast('已结束本轮全队专注', 'info');
       return true;
@@ -556,16 +615,42 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
     }
   }, [applySnapshot, serverUrl, snapshot, token, toast]);
 
+  const closeTeam = useCallback(async (): Promise<boolean> => {
+    if (!serverUrl || !token || !snapshot) return false;
+    setLoading(true);
+    try {
+      await closeRoom(serverUrl, token, snapshot.room.code);
+      applySnapshot(null);
+      setPendingPinJoinRound(null);
+      coop.clearUnlockRequests();
+      exitGroupLockRef.current();
+      await updateSettings({ multiplayerRoomCode: '' });
+      toast('已关闭共学房间，全员已退出', 'info');
+      return true;
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '关闭房间失败', 'warning');
+      return false;
+    } finally {
+      setLoading(false);
+    }
+  }, [applySnapshot, coop.clearUnlockRequests, serverUrl, snapshot, token, toast, updateSettings]);
+
   const leaveTeam = useCallback(async (): Promise<boolean> => {
-    if (coop.coopLockActive) {
-      toast('共学双人联锁专注进行中，不可退出小队', 'warning');
+    if (!serverUrl || !token || !snapshot) return false;
+    const amOwner = Boolean(userRef.current && snapshot.room.ownerId === userRef.current.id);
+    if (amOwner) {
+      return closeTeam();
+    }
+    if (snapshot.members.length >= 2) {
+      toast('退出房间需向房间内任意 1 位队友发起双人密码验证申请', 'warning');
       return false;
     }
-    if (!serverUrl || !token || !snapshot) return false;
     try {
       await leaveRoom(serverUrl, token, snapshot.room.code);
       applySnapshot(null);
       setPendingPinJoinRound(null);
+      coop.clearUnlockRequests();
+      exitGroupLockRef.current();
       await updateSettings({ multiplayerRoomCode: '' });
       toast('已退出小队', 'info');
       return true;
@@ -573,7 +658,7 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
       toast(err instanceof Error ? err.message : '退出失败', 'warning');
       return false;
     }
-  }, [applySnapshot, coop.coopLockActive, serverUrl, snapshot, token, toast, updateSettings]);
+  }, [applySnapshot, closeTeam, coop.clearUnlockRequests, serverUrl, snapshot, token, toast, updateSettings]);
 
   const kickTeammate = useCallback(
     async (userId: string): Promise<boolean> => {
@@ -590,10 +675,32 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
     [serverUrl, snapshot, token, toast],
   );
 
-  const resetServerConfig = useCallback(async () => {
-    if (coop.coopLockActive) {
-      toast('共学双人联锁专注进行中，不可切换或重置服务器', 'warning');
-      return;
+  const resetServerConfig = useCallback(async (): Promise<boolean> => {
+    const curSnap = snapshotRef.current;
+    const curUser = userRef.current;
+    const curIsOwner = Boolean(curSnap && curUser && curSnap.room.ownerId === curUser.id);
+    if (curSnap && !curIsOwner && curSnap.members.length >= 2) {
+      toast('普通成员退出房间需先向任意 1 位队友发起双人密码申请，退房后再切换服务器', 'warning');
+      return false;
+    }
+    if (curSnap && serverUrl && token) {
+      try {
+        if (curIsOwner) {
+          await closeRoom(serverUrl, token, curSnap.room.code);
+        } else {
+          await leaveRoom(serverUrl, token, curSnap.room.code);
+        }
+        exitGroupLockRef.current();
+      } catch (err) {
+        const ignorable =
+          err instanceof MultiplayerApiError &&
+          (err.status === 0 || err.status === 401 || err.status === 404);
+        if (!ignorable) {
+          toast(err instanceof Error ? err.message : '离开当前房间失败，请稍后重试', 'warning');
+          return false;
+        }
+        exitGroupLockRef.current();
+      }
     }
     conn.disconnectNow();
     setUser(null);
@@ -602,8 +709,11 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
     coop.clearUnlockRequests();
     setErrorText('');
     await updateSettings({ multiplayerToken: '', multiplayerRoomCode: '' });
-    toast('已断开当前共学档案，可重新连接其他服务器', 'info');
-  }, [applySnapshot, conn.disconnectNow, coop.clearUnlockRequests, coop.coopLockActive, toast, updateSettings]);
+    toast(curIsOwner && curSnap ? '已关闭共学房间并断开服务端' : '已断开当前共学档案，可重新连接其他服务器', 'info');
+    return true;
+  }, [applySnapshot, conn.disconnectNow, coop.clearUnlockRequests, serverUrl, toast, token, updateSettings]);
+
+  const isOwner = Boolean(snapshot && user && snapshot.room.ownerId === user.id);
 
   const roomFocusConfig: RoomFocusConfig | null =
     enabled && snapshot ? (snapshot.room.focusConfig ?? DEFAULT_GROUP_FOCUS_CONFIG) : null;
@@ -627,6 +737,7 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
       errorText,
       user,
       snapshot,
+      isOwner,
       roomFocusConfig,
       activeGroupRound,
       serverOffsetMs,
@@ -653,6 +764,7 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
       startGroupFocus,
       stopGroupFocus,
       joinActiveGroupRound,
+      closeTeam,
       leaveTeam,
       kickTeammate,
       refreshRoom,
@@ -667,6 +779,7 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
       errorText,
       user,
       snapshot,
+      isOwner,
       roomFocusConfig,
       activeGroupRound,
       serverOffsetMs,
@@ -693,6 +806,7 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
       startGroupFocus,
       stopGroupFocus,
       joinActiveGroupRound,
+      closeTeam,
       leaveTeam,
       kickTeammate,
       refreshRoom,

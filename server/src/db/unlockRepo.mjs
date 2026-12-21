@@ -94,7 +94,8 @@ export class UnlockRepo {
       const now = Date.now();
       this.expireStaleUnlockRequests(now);
 
-      const cleanSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
+      const rawCleanSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
+      const cleanSessionId = rawCleanSessionId || (action === 'leave_room' ? 'leave_room' : '');
       if (!cleanSessionId) {
         throw new ApiError(400, '缺少当前专注会话标识');
       }
@@ -193,7 +194,29 @@ export class UnlockRepo {
       this.db
         .prepare('UPDATE unlock_requests SET status = ?, resolved_at = ? WHERE id = ?')
         .run(nextStatus, now, requestId);
-      return this.getUnlockRequestById(requestId);
+      const resolvedRequest = this.getUnlockRequestById(requestId);
+
+      if (decision === 'approve' && row.action === 'leave_room') {
+        const cancelledRequests = this.cancelPendingUnlockForUser(code, row.requester_id);
+        this.db
+          .prepare('DELETE FROM room_members WHERE room_code = ? AND user_id = ?')
+          .run(code, row.requester_id);
+        const remainingCnt =
+          this.db.prepare('SELECT COUNT(*) AS cnt FROM room_members WHERE room_code = ?').get(code)?.cnt ?? 0;
+        if (remainingCnt === 0) {
+          this.db.prepare('DELETE FROM rooms WHERE code = ?').run(code);
+        }
+        return {
+          request: resolvedRequest,
+          leftRoomUserId: row.requester_id,
+          cancelledRequests,
+        };
+      }
+      return {
+        request: resolvedRequest,
+        leftRoomUserId: null,
+        cancelledRequests: [],
+      };
     });
   }
 

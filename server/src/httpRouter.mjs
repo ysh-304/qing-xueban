@@ -262,16 +262,46 @@ export function createHttpHandler(db, hub, options = {}) {
         return;
       }
 
+      const closeMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/close$/);
+      if (closeMatch && method === 'POST') {
+        const user = requireUser(req, db);
+        const { code, memberIds, closedByUserId, closedByNickname } = db.closeRoom(
+          user.id,
+          decodePathParam(closeMatch[1]),
+        );
+        for (const uid of memberIds) {
+          hub.sendToUser(uid, {
+            type: 'room_closed',
+            roomCode: code,
+            closedByUserId,
+            closedByNickname,
+          });
+        }
+        sendJson(res, 200, { ok: true, roomDeleted: true, closedMemberCount: memberIds.length });
+        return;
+      }
+
       const leaveMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/leave$/);
       if (leaveMatch && method === 'POST') {
         const user = requireUser(req, db);
         const code = normalizeRoomCode(decodePathParam(leaveMatch[1]));
         const result = db.leaveRoom(user.id, code);
-        for (const reqItem of result.cancelledRequests || []) {
-          hub.sendToUser(reqItem.requesterId, { type: 'unlock_resolved', request: reqItem });
-          hub.sendToUser(reqItem.targetUserId, { type: 'unlock_resolved', request: reqItem });
+        if (result.closedMemberIds && result.closedMemberIds.length > 0) {
+          for (const uid of result.closedMemberIds) {
+            hub.sendToUser(uid, {
+              type: 'room_closed',
+              roomCode: code,
+              closedByUserId: user.id,
+              closedByNickname: result.closedByNickname || user.nickname,
+            });
+          }
+        } else {
+          for (const reqItem of result.cancelledRequests || []) {
+            hub.sendToUser(reqItem.requesterId, { type: 'unlock_resolved', request: reqItem });
+            hub.sendToUser(reqItem.targetUserId, { type: 'unlock_resolved', request: reqItem });
+          }
+          if (!result.roomDeleted) hub.broadcastRoomSnapshot(code);
         }
-        if (!result.roomDeleted) hub.broadcastRoomSnapshot(code);
         sendJson(res, 200, {
           ok: true,
           roomDeleted: result.roomDeleted,
@@ -334,15 +364,22 @@ export function createHttpHandler(db, hub, options = {}) {
         if (body.decision !== 'approve' && body.decision !== 'reject') {
           throw new ApiError(400, '无效的审批决定，应为 approve 或 reject');
         }
-        const request = db.respondUnlockRequest(
+        const { request, leftRoomUserId, cancelledRequests } = db.respondUnlockRequest(
           user.id,
           decodePathParam(unlockRespondMatch[1]),
           decodePathParam(unlockRespondMatch[2]),
           body.decision,
         );
+        for (const oldReq of cancelledRequests || []) {
+          hub.sendToUser(oldReq.requesterId, { type: 'unlock_resolved', request: oldReq });
+          hub.sendToUser(oldReq.targetUserId, { type: 'unlock_resolved', request: oldReq });
+        }
         hub.sendToUser(request.requesterId, { type: 'unlock_resolved', request });
         hub.sendToUser(request.targetUserId, { type: 'unlock_resolved', request });
-        sendJson(res, 200, { request });
+        if (leftRoomUserId) {
+          hub.broadcastRoomSnapshot(normalizeRoomCode(decodePathParam(unlockRespondMatch[1])));
+        }
+        sendJson(res, 200, { request, leftRoomUserId });
         return;
       }
 

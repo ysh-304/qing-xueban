@@ -4,7 +4,7 @@ export type PresenceStatus = 'idle' | 'focusing' | 'paused' | 'break';
 
 export type InteractionKind = 'nudge' | 'cheer' | 'coffee';
 
-export type UnlockAction = 'pause' | 'finish' | 'abandon';
+export type UnlockAction = 'pause' | 'finish' | 'abandon' | 'leave_room';
 
 export type UnlockRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled' | 'expired';
 
@@ -162,4 +162,5 @@ export type WsServerMessage =
   | { type: 'unlock_sync'; requests: UnlockRequest[] }
   | { type: 'group_focus_started'; round: RoomActiveRound; snapshot: RoomSnapshot }
   | { type: 'group_focus_stopped'; roundId: string | null; snapshot: RoomSnapshot }
+  | { type: 'room_closed'; roomCode: string; closedByUserId: string; closedByNickname: string }
   | { type: 'kicked'; roomCode: string };

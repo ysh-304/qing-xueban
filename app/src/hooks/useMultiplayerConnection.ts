@@ -30,6 +30,8 @@ interface UseMultiplayerConnectionParams {
   onUnlockSync: (requests: UnlockRequest[]) => void;
   onGroupFocusStarted: (round: RoomActiveRound, snapshot: RoomSnapshot) => void;
   onGroupFocusStopped: (roundId: string | null, snapshot: RoomSnapshot) => void;
+  onRoomClosed: (roomCode: string, closedByUserId: string, closedByNickname: string) => void;
+  onKicked: (roomCode: string) => void;
   toast: (message: string, tone?: 'info' | 'success' | 'warning') => void;
 }
 
@@ -53,6 +55,8 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
     onUnlockSync,
     onGroupFocusStarted,
     onGroupFocusStopped,
+    onRoomClosed,
+    onKicked,
     toast,
   } = params;
 
@@ -75,6 +79,8 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
   const onUnlockSyncRef = useRef(onUnlockSync);
   const onGroupFocusStartedRef = useRef(onGroupFocusStarted);
   const onGroupFocusStoppedRef = useRef(onGroupFocusStopped);
+  const onRoomClosedRef = useRef(onRoomClosed);
+  const onKickedRef = useRef(onKicked);
   const toastRef = useRef(toast);
 
   userRef.current = user;
@@ -90,6 +96,8 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
   onUnlockSyncRef.current = onUnlockSync;
   onGroupFocusStartedRef.current = onGroupFocusStarted;
   onGroupFocusStoppedRef.current = onGroupFocusStopped;
+  onRoomClosedRef.current = onRoomClosed;
+  onKickedRef.current = onKicked;
   toastRef.current = toast;
 
   const clearPresenceTimer = useCallback(() => {
@@ -169,11 +177,10 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
           onSnapshotRef.current(msg.snapshot);
           onErrorTextRef.current('');
           onGroupFocusStoppedRef.current(msg.roundId, msg.snapshot);
+        } else if (msg.type === 'room_closed') {
+          onRoomClosedRef.current(msg.roomCode, msg.closedByUserId, msg.closedByNickname);
         } else if (msg.type === 'kicked') {
-          onSnapshotRef.current(null);
-          onUnlockSyncRef.current([]);
-          void onResetLocalRoomRef.current();
-          toastRef.current(`你已被队长移出小队 ${msg.roomCode}`, 'warning');
+          onKickedRef.current(msg.roomCode);
         } else if (msg.type === 'unlock_request') {
           const req = msg.request;
           onUnlockRequestRef.current(req);
@@ -181,7 +188,12 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
           if (req.targetUserId === myId && req.status === 'pending') {
             playFocusChime(soundRef.current);
             triggerHaptic(vibrateRef.current, [140, 80, 140]);
-            toastRef.current(`${req.requesterNickname} 邀请你输入密码协助解锁`, 'warning');
+            toastRef.current(
+              req.action === 'leave_room'
+                ? `${req.requesterNickname} 申请退出共学房间，请输密码审批`
+                : `${req.requesterNickname} 邀请你输入密码协助解锁`,
+              'warning',
+            );
           }
         } else if (msg.type === 'unlock_resolved') {
           const req = msg.request;
@@ -191,9 +203,16 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
             if (req.status === 'approved') {
               playFocusChime(soundRef.current);
               triggerHaptic(vibrateRef.current, [80, 60, 120]);
-              toastRef.current(`${req.targetNickname} 已输密码同意解锁`, 'success');
+              if (req.action !== 'leave_room') {
+                toastRef.current(`${req.targetNickname} 已输密码同意解锁`, 'success');
+              }
             } else if (req.status === 'rejected') {
-              toastRef.current(`${req.targetNickname} 暂未同意本次解锁，请继续专注`, 'warning');
+              toastRef.current(
+                req.action === 'leave_room'
+                  ? `${req.targetNickname} 暂未同意你的退房申请`
+                  : `${req.targetNickname} 暂未同意本次解锁，请继续专注`,
+                'warning',
+              );
             }
           }
         }

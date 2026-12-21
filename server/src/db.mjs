@@ -69,6 +69,10 @@ export class MultiplayerDb {
     return this.roomRepo.leaveRoom(userId, rawCode);
   }
 
+  closeRoom(ownerId, rawCode) {
+    return this.roomRepo.closeRoom(ownerId, rawCode);
+  }
+
   kickMember(ownerId, rawCode, targetUserId) {
     return this.roomRepo.kickMember(ownerId, rawCode, targetUserId);
   }

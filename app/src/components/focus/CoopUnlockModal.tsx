@@ -10,6 +10,7 @@ const ACTION_LABELS: Record<UnlockAction, string> = {
   pause: '暂停专注',
   finish: '提前结算',
   abandon: '放弃专注',
+  leave_room: '退出共学房间',
 };
 
 interface CoopUnlockModalProps {
@@ -113,11 +114,21 @@ export function CoopUnlockModal({
     ? `输错过多，请 ${cooldown.coolingSec} 秒后再试`
     : error;
 
+  const isLeaveRoom = action === 'leave_room';
+
   return (
     <ModalShell
       open={open}
       onClose={onClose}
-      title={pendingRequest ? '等待指定队友输密码' : '共学双人联锁解锁'}
+      title={
+        pendingRequest
+          ? pendingRequest.action === 'leave_room'
+            ? '等待队友输密码同意退房'
+            : '等待指定队友输密码'
+          : isLeaveRoom
+            ? '双人密码验证退房'
+            : '共学双人联锁解锁'
+      }
       maxWidthClass="max-w-sm"
     >
       {pendingRequest ? (
@@ -125,10 +136,14 @@ export function CoopUnlockModal({
           <div className="flex flex-col items-center rounded-2xl bg-amber-50 px-4 py-5 text-center dark:bg-amber-950/40">
             <Clock className="h-9 w-9 text-amber-500" />
             <div className="mt-2 text-sm font-bold text-slate-900 dark:text-slate-100">
-              已定向邀请「{pendingRequest.targetNickname}」协助解锁
+              {pendingRequest.action === 'leave_room'
+                ? `已向「${pendingRequest.targetNickname}」发起退房申请`
+                : `已定向邀请「${pendingRequest.targetNickname}」协助解锁`}
             </div>
             <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-              仅发送给了 {pendingRequest.targetNickname}（未通知其他队友）。对方输入自己的纯数字密码同意后，本机将自动执行「{ACTION_LABELS[pendingRequest.action]}」。
+              {pendingRequest.action === 'leave_room'
+                ? `仅发送给了 ${pendingRequest.targetNickname}。对方输入自己的纯数字密码同意后，你将立即退出该共学房间并自动解除联锁。`
+                : `仅发送给了 ${pendingRequest.targetNickname}（未通知其他队友）。对方输入自己的纯数字密码同意后，本机将自动执行「${ACTION_LABELS[pendingRequest.action]}」。`}
             </p>
             {pendingRequest.reason && (
               <p className="mt-1.5 rounded-lg bg-white/80 px-2.5 py-1 text-[11px] text-slate-600 dark:bg-slate-900/60 dark:text-slate-300">
@@ -153,14 +168,16 @@ export function CoopUnlockModal({
               onClick={onClose}
               className="rounded-2xl bg-blue-700 py-2.5 text-xs font-semibold text-white hover:bg-blue-800"
             >
-              收起继续专注
+              {pendingRequest.action === 'leave_room' ? '返回房间' : '收起继续专注'}
             </button>
           </div>
         </div>
       ) : (
         <div className="space-y-3.5">
           <div className="rounded-2xl bg-gradient-to-br from-slate-900 via-blue-950 to-indigo-950 px-3.5 py-2.5 text-center text-white">
-            <div className="text-[10px] text-sky-200/80">共学双人联锁保护中</div>
+            <div className="text-[10px] text-sky-200/80">
+              {isLeaveRoom ? '退出房间需双人密码验证' : '共学双人联锁保护中'}
+            </div>
             <div className="mt-0.5 text-xs font-bold leading-relaxed">
               {(lockMotto ?? '').trim() || DEFAULT_LOCK_MOTTO}
             </div>
@@ -201,6 +218,11 @@ export function CoopUnlockModal({
                       className={`h-2 w-2 rounded-full ${m.online ? 'bg-emerald-500' : 'bg-slate-400'}`}
                     />
                     <span>{m.nickname}</span>
+                    {m.role === 'owner' && (
+                      <span className="rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                        房主
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -234,7 +256,7 @@ export function CoopUnlockModal({
               onClick={onClose}
               className="rounded-2xl border border-slate-200 py-2.5 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:text-slate-300"
             >
-              返回继续学
+              {isLeaveRoom ? '返回房间' : '返回继续学'}
             </button>
             <button
               type="button"
@@ -242,7 +264,7 @@ export function CoopUnlockModal({
               onClick={() => void handleConfirm()}
               className="rounded-2xl bg-blue-700 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
             >
-              验证并邀请队友
+              {isLeaveRoom ? '验证并申请退房' : '验证并邀请队友'}
             </button>
           </div>
         </div>

@@ -47,7 +47,7 @@ function AppShell() {
   // 全局消费队友审批通过结果：无论用户当前位于哪个 Tab 均即时生效
   useEffect(() => {
     const approved = mp.approvedUnlockRequest;
-    if (!approved || !active || approved.sessionId !== active.sessionId) return;
+    if (!approved || approved.action === 'leave_room' || !active || approved.sessionId !== active.sessionId) return;
     mp.consumeApprovedUnlock(approved.id);
     if (approved.action === 'pause') {
       if (active.isRunning) togglePause();

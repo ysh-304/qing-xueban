@@ -208,6 +208,7 @@ export function useCoopUnlock(params: UseCoopUnlockParams) {
       unlockRequests.find(
         (r) =>
           r.requesterId === user.id &&
+          r.action !== 'leave_room' &&
           r.sessionId === active.sessionId &&
           r.status === 'approved' &&
           !consumedApprovedIds.includes(r.id),

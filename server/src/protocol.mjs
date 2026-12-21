@@ -23,7 +23,7 @@ export const INTERACTION_COOLDOWN_MS = {
 
 export const VALID_INTERACTION_KINDS = new Set(['nudge', 'cheer', 'coffee']);
 export const VALID_PRESENCE_STATUSES = new Set(['idle', 'focusing', 'paused', 'break']);
-export const VALID_UNLOCK_ACTIONS = new Set(['pause', 'finish', 'abandon']);
+export const VALID_UNLOCK_ACTIONS = new Set(['pause', 'finish', 'abandon', 'leave_room']);
 export const VALID_ROOM_FOCUS_MODES = new Set(['pomodoro', 'countdown', 'stopwatch', 'micro5']);
 export const DEFAULT_ROOM_FOCUS_CONFIG = {
   mode: 'pomodoro',
@@ -282,7 +282,8 @@ export function validateUnlockRequestPayload(input) {
     throw new ApiError(400, '不支持的解锁操作类型');
   }
   const action = input.action === undefined ? 'abandon' : input.action;
-  const sessionId = sanitizeText(input.sessionId, 80, '');
+  const rawSessionId = sanitizeText(input.sessionId, 80, '');
+  const sessionId = rawSessionId || (action === 'leave_room' ? 'leave_room' : '');
   if (!sessionId) throw new ApiError(400, '缺少当前专注会话标识');
   const reason = sanitizeText(input.reason, 40, '');
   return { targetUserId, action, sessionId, reason };

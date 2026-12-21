@@ -190,22 +190,20 @@ describe('轻学伴多人共学服务端端到端测试', () => {
     assert.equal(tplRes.status, 201);
     const tplId = tplRes.data.template.id;
 
-    // 队长退出，B 自动接任队长
-    const leaveA = await reqJson(`/api/rooms/${code}/leave`, { method: 'POST', token: a.token });
-    assert.equal(leaveA.status, 200);
-    assert.equal(leaveA.data.roomDeleted, false);
-    assert.equal(leaveA.data.nextOwnerId, b.user.id);
-
-    // B 现为队长，可删除模板；全员退出后房间自动清理
+    // 普通成员 B 在 >=2 人房间不可直接退房（403），B 作为分享者可删除模板
+    const directLeaveB = await reqJson(`/api/rooms/${code}/leave`, { method: 'POST', token: b.token });
+    assert.equal(directLeaveB.status, 403);
     const delTpl = await reqJson(`/api/rooms/${code}/templates/${tplId}`, {
       method: 'DELETE',
       token: b.token,
     });
     assert.equal(delTpl.status, 200);
 
-    const leaveB = await reqJson(`/api/rooms/${code}/leave`, { method: 'POST', token: b.token });
-    assert.equal(leaveB.status, 200);
-    assert.equal(leaveB.data.roomDeleted, true);
+    // 房主退出直接关闭整个房间并销毁数据
+    const leaveA = await reqJson(`/api/rooms/${code}/leave`, { method: 'POST', token: a.token });
+    assert.equal(leaveA.status, 200);
+    assert.equal(leaveA.data.roomDeleted, true);
+    assert.equal(leaveA.data.nextOwnerId, null);
 
     wsA.close();
     await new Promise((resolve) => wsA.once('close', resolve));
@@ -403,30 +401,7 @@ describe('轻学伴多人共学服务端端到端测试', () => {
     });
     const tplId = tplRes.data.template.id;
 
-    // 甲（队长）处于双人强锁专注中：甲退队、甲踢唯一队友乙均应返 409
-    await reqJson('/api/presence', {
-      method: 'POST',
-      token: a.token,
-      body: { status: 'focusing', taskTitle: '锁机任务', forceLock: true, forceLockEnabled: true },
-    });
-    const kickLocked = await reqJson(`/api/rooms/${code}/kick`, {
-      method: 'POST',
-      token: a.token,
-      body: { userId: b.user.id },
-    });
-    assert.equal(kickLocked.status, 409);
-    const leaveLocked = await reqJson(`/api/rooms/${code}/leave`, {
-      method: 'POST',
-      token: a.token,
-    });
-    assert.equal(leaveLocked.status, 409);
-
-    // 解除锁机后正常校验空 sessionId 400、非 pending 撤回 409、离队删模板/撤回 403
-    await reqJson('/api/presence', {
-      method: 'POST',
-      token: a.token,
-      body: { status: 'idle', forceLock: false },
-    });
+    // 正常校验普通 pause 空 sessionId 400、非 pending 撤回 409、普通成员 >=2 人直退 403
     const emptySess = await reqJson(`/api/rooms/${code}/unlock-requests`, {
       method: 'POST',
       token: b.token,
@@ -451,9 +426,24 @@ describe('轻学伴多人共学服务端端到端测试', () => {
     });
     assert.equal(cancelAgain.status, 409);
 
-    // 乙离队后无权删模板与撤回解锁申请
-    const leaveB = await reqJson(`/api/rooms/${code}/leave`, { method: 'POST', token: b.token });
-    assert.equal(leaveB.status, 200);
+    // 普通成员 >=2 人房间不可直接退房
+    const leaveBBlocked = await reqJson(`/api/rooms/${code}/leave`, { method: 'POST', token: b.token });
+    assert.equal(leaveBBlocked.status, 403);
+
+    // 房主在 2 人双人联锁强锁专注中仍可随时踢出队友乙（返回 200）
+    await reqJson('/api/presence', {
+      method: 'POST',
+      token: a.token,
+      body: { status: 'focusing', taskTitle: '锁机任务', forceLock: true, forceLockEnabled: true },
+    });
+    const kickLocked = await reqJson(`/api/rooms/${code}/kick`, {
+      method: 'POST',
+      token: a.token,
+      body: { userId: b.user.id },
+    });
+    assert.equal(kickLocked.status, 200);
+
+    // 乙被踢出后无权删模板与撤回解锁申请
     const delTplOut = await reqJson(`/api/rooms/${code}/templates/${tplId}`, {
       method: 'DELETE',
       token: b.token,
@@ -465,12 +455,7 @@ describe('轻学伴多人共学服务端端到端测试', () => {
     });
     assert.equal(cancelOut.status, 403);
 
-    // 仅剩 1 人时即使仍标记 forceLock 也允许自由退出
-    await reqJson('/api/presence', {
-      method: 'POST',
-      token: a.token,
-      body: { status: 'focusing', taskTitle: '单人退出', forceLock: true },
-    });
+    // 房主仅剩 1 人时即使仍标记 forceLock 也直接关闭房间
     const leaveSolo = await reqJson(`/api/rooms/${code}/leave`, { method: 'POST', token: a.token });
     assert.equal(leaveSolo.status, 200);
     assert.equal(leaveSolo.data.roomDeleted, true);
@@ -687,7 +672,7 @@ describe('轻学伴多人共学服务端端到端测试', () => {
     assert.equal(wsStopMsg.roundId, roundId);
     assert.equal(wsStopMsg.snapshot.room.activeRound, null);
 
-    // 开启强锁轮次且队员处于强锁专注时，队长直接 stop 应被 409 拦截
+    // 开启强锁轮次且队员处于强锁专注时，房主拥有最高权限可直接结束本轮（200）并广播
     const lockStart = await reqJson(`/api/rooms/${code}/focus/start`, {
       method: 'POST',
       token: owner.token,
@@ -702,24 +687,102 @@ describe('轻学伴多人共学服务端端到端测试', () => {
       token: member.token,
       body: { status: 'focusing', taskTitle: '锁机同频', forceLock: true, forceLockEnabled: true },
     });
-    const blockedStop = await reqJson(`/api/rooms/${code}/focus/stop`, {
+    const lockStopMsgPromise = waitForMessage(
+      wsMember,
+      (m) => m.type === 'group_focus_stopped' && m.roundId === lockStart.data.round.id,
+    );
+    const forceStopRes = await reqJson(`/api/rooms/${code}/focus/stop`, {
       method: 'POST',
       token: owner.token,
     });
-    assert.equal(blockedStop.status, 409);
-
-    // 队员解除锁机后队长可结束
-    await reqJson('/api/presence', {
-      method: 'POST',
-      token: member.token,
-      body: { status: 'idle', forceLock: false },
-    });
-    assert.equal(
-      (await reqJson(`/api/rooms/${code}/focus/stop`, { method: 'POST', token: owner.token })).status,
-      200,
-    );
+    assert.equal(forceStopRes.status, 200);
+    await lockStopMsgPromise;
 
     await Promise.all([wsOwner, wsMember].map((ws) => {
+      ws.close();
+      return new Promise((r) => ws.once('close', r));
+    }));
+  });
+
+  it('房主可一键关闭房间广播全员退出，普通成员需经任意队友双人密码审批原子退房', async () => {
+    const owner = (await reqJson('/api/auth/register', { method: 'POST', body: { nickname: '大房主' } })).data;
+    const m1 = (await reqJson('/api/auth/register', { method: 'POST', body: { nickname: '成员甲' } })).data;
+    const m2 = (await reqJson('/api/auth/register', { method: 'POST', body: { nickname: '成员乙' } })).data;
+
+    const created = await reqJson('/api/rooms', {
+      method: 'POST',
+      token: owner.token,
+      body: { name: '权责清晰房间', maxMembers: 4 },
+    });
+    const code = created.data.snapshot.room.code;
+    await reqJson('/api/rooms/join', { method: 'POST', token: m1.token, body: { code } });
+    await reqJson('/api/rooms/join', { method: 'POST', token: m2.token, body: { code } });
+
+    const wsOwner = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(owner.token)}`);
+    const wsM1 = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(m1.token)}`);
+    const wsM2 = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(m2.token)}`);
+    await Promise.all([
+      new Promise((r) => wsOwner.once('open', r)),
+      new Promise((r) => wsM1.once('open', r)),
+      new Promise((r) => wsM2.once('open', r)),
+    ]);
+
+    // 普通成员无权关闭整个房间（403）且不可直接退房（403）
+    assert.equal(
+      (await reqJson(`/api/rooms/${code}/close`, { method: 'POST', token: m1.token })).status,
+      403,
+    );
+    assert.equal(
+      (await reqJson(`/api/rooms/${code}/leave`, { method: 'POST', token: m1.token })).status,
+      403,
+    );
+
+    // 成员甲（空闲态不传 sessionId）任选队友乙发起 leave_room 退房申请
+    const m2ReqPromise = waitForMessage(
+      wsM2,
+      (m) => m.type === 'unlock_request' && m.request.action === 'leave_room',
+    );
+    const leaveReq = await reqJson(`/api/rooms/${code}/unlock-requests`, {
+      method: 'POST',
+      token: m1.token,
+      body: { targetUserId: m2.user.id, action: 'leave_room', reason: '临时有课' },
+    });
+    assert.equal(leaveReq.status, 201);
+    assert.equal(leaveReq.data.request.action, 'leave_room');
+    await m2ReqPromise;
+
+    // 队友乙批准后：原子移出成员甲，房主收到不含甲的最新快照，甲收到 unlock_resolved
+    const m1ResolvedPromise = waitForMessage(
+      wsM1,
+      (m) => m.type === 'unlock_resolved' && m.request.action === 'leave_room' && m.request.status === 'approved',
+    );
+    const ownerSnapPromise = waitForMessage(
+      wsOwner,
+      (m) =>
+        m.type === 'room_snapshot' &&
+        !m.snapshot.members.some((mem) => mem.userId === m1.user.id),
+    );
+    const approveLeave = await reqJson(
+      `/api/rooms/${code}/unlock-requests/${leaveReq.data.request.id}/respond`,
+      { method: 'POST', token: m2.token, body: { decision: 'approve' } },
+    );
+    assert.equal(approveLeave.status, 200);
+    assert.equal(approveLeave.data.leftRoomUserId, m1.user.id);
+    await Promise.all([m1ResolvedPromise, ownerSnapPromise]);
+    assert.equal((await reqJson('/api/me', { token: m1.token })).data.snapshot, null);
+
+    // 房主一键关闭整个房间，房主与成员乙均收到 room_closed，查询 /api/me 均为空
+    const ownerClosePromise = waitForMessage(wsOwner, (m) => m.type === 'room_closed' && m.roomCode === code);
+    const m2ClosePromise = waitForMessage(wsM2, (m) => m.type === 'room_closed' && m.roomCode === code);
+    const closeRes = await reqJson(`/api/rooms/${code}/close`, { method: 'POST', token: owner.token });
+    assert.equal(closeRes.status, 200);
+    assert.equal(closeRes.data.roomDeleted, true);
+    assert.equal(closeRes.data.closedMemberCount, 2);
+    await Promise.all([ownerClosePromise, m2ClosePromise]);
+    assert.equal((await reqJson('/api/me', { token: owner.token })).data.snapshot, null);
+    assert.equal((await reqJson('/api/me', { token: m2.token })).data.snapshot, null);
+
+    await Promise.all([wsOwner, wsM1, wsM2].map((ws) => {
       ws.close();
       return new Promise((r) => ws.once('close', r));
     }));

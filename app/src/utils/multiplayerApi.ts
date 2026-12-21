@@ -370,6 +370,14 @@ export function leaveRoom(serverUrl: string, token: string, roomCode: string) {
   );
 }
 
+export function closeRoom(serverUrl: string, token: string, roomCode: string) {
+  return requestJson<{ ok: boolean; roomDeleted: boolean; closedMemberCount: number }>(
+    serverUrl,
+    `/api/rooms/${encodeURIComponent(roomCode)}/close`,
+    { method: 'POST', token },
+  );
+}
+
 export function kickMember(serverUrl: string, token: string, roomCode: string, userId: string) {
   return requestJson<{ ok: boolean }>(
     serverUrl,

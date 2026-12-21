@@ -71,6 +71,7 @@ interface FocusContextValue {
   clearCoopUnlockTrigger: () => void;
   setActiveCoopLockRequired: (required: boolean) => void;
   unlockActiveByApproval: () => void;
+  exitGroupLockOnRoomEnded: () => void;
   openAbandonModal: () => void;
   closeAbandonModal: () => void;
   startFocus: (opts: StartFocusOptions) => boolean;
@@ -743,6 +744,40 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  // 关房、被踢、双人退房获批或房主结束全队轮次时，立即停守护并妥善收尾当前会话
+  const exitGroupLockOnRoomEnded = useCallback(() => {
+    void stopNativeFocusGuard();
+    const cur = activeRef.current;
+    if (!cur) return;
+    const now = Date.now();
+    if (cur.groupRoundId && cur.phase === 'focus') {
+      const timing = computeFocusTiming(cur, now);
+      if (timing.elapsedSec >= 10) {
+        handleSessionCompleted(cur, now);
+      } else {
+        setActive(null);
+      }
+      return;
+    }
+    if (cur.coopLockRequired || cur.forceLock) {
+      setActive((prev) => {
+        if (!prev) return null;
+        const extra =
+          prev.isRunning && prev.segmentStartedAt ? Math.max(0, now - prev.segmentStartedAt) : 0;
+        return {
+          ...prev,
+          isRunning: false,
+          accumulatedMs: prev.accumulatedMs + extra,
+          segmentStartedAt: null,
+          pauseStartedAt: prev.isRunning ? now : prev.pauseStartedAt,
+          lastLeftAppAt: null,
+          forceLock: false,
+          coopLockRequired: false,
+        };
+      });
+    }
+  }, [handleSessionCompleted]);
+
   const openAbandonModal = useCallback(() => setAbandonModalOpen(true), []);
   const closeAbandonModal = useCallback(() => setAbandonModalOpen(false), []);
 
@@ -759,6 +794,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       clearCoopUnlockTrigger,
       setActiveCoopLockRequired,
       unlockActiveByApproval,
+      exitGroupLockOnRoomEnded,
       openAbandonModal,
       closeAbandonModal,
       startFocus,
@@ -783,6 +819,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       clearCoopUnlockTrigger,
       setActiveCoopLockRequired,
       unlockActiveByApproval,
+      exitGroupLockOnRoomEnded,
       openAbandonModal,
       closeAbandonModal,
       startFocus,

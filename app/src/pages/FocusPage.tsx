@@ -15,7 +15,7 @@ import { AllowedAppsModal } from '../components/AllowedAppsModal';
 import { computeFocusTiming } from '../utils/dateAndStats';
 import { resolveEffectiveFocusRule } from '../utils/multiplayerApi';
 import type { FocusMode } from '../types/models';
-import type { RoomFocusMode } from '../types/multiplayer';
+import type { RoomFocusMode, UnlockAction } from '../types/multiplayer';
 
 const MODE_TABS: Array<{ key: FocusMode; label: string }> = [
   { key: 'pomodoro', label: '番茄钟' },
@@ -55,7 +55,7 @@ export function FocusPage() {
   const [immersiveOpen, setImmersiveOpen] = useState<boolean>(false);
   const [pendingAction, setPendingAction] = useState<'pause' | 'finish' | 'abandon' | null>(null);
   const [coopUnlockOpen, setCoopUnlockOpen] = useState<boolean>(false);
-  const [coopUnlockAction, setCoopUnlockAction] = useState<'pause' | 'finish' | 'abandon'>('abandon');
+  const [coopUnlockAction, setCoopUnlockAction] = useState<UnlockAction>('abandon');
 
   const guardAction = useCallback(
     (action: 'pause' | 'finish' | 'abandon') => {
