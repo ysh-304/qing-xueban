@@ -1,7 +1,8 @@
 {
-    "version":  "2.2.0",
+    "version":  "2.3.0",
     "publishedAt":  "2026-12-21",
-    "notes":  "1. 多人共学模式内置默认云端服务器，开启后免填 IP，起个昵称即可直接建队/6位码加队；2. 保留高级折叠入口支持随时切换自建服务器或一键恢复默认云服；3. 保持单人离线模式默认关闭与 100% 兼容",
-    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v2.2.0/QingXueBan-v2.2.0.apk",
-    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v2.2.0"
+    "notes":  "1. 多人共学后端模块化拆分与安全加固：统一东八区时区、SQLite 事务原子性、防强锁退队/踢人绕过、解锁冷却与 IP 限流；2. Android 原生守护与更新器加固：开机恢复、分屏检测、输入法/语音助手白名单精化、冷却持久化与 APK 五重安全校验；3. 前端深度性能优化与体验修复：隔离 2Hz 专注时钟消除全树重渲染、按需懒加载与拆包、备份敏感凭证脱敏与多项交互细节修复",
+    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v2.3.0/QingXueBan-v2.3.0.apk",
+    "apkSha256":  "49701ba1b79b103710080cf67bb0555a0a76118916dce712224e21c8a8e24e9a",
+    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v2.3.0"
 }
