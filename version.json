@@ -1,8 +1,8 @@
 {
-    "version":  "2.4.0",
+    "version":  "2.5.0",
     "publishedAt":  "2026-12-21",
-    "notes":  "1. 重构共学界面为极简模式：移除排行榜、共享模板、全队周目标与催学/加油/咖啡动态，一屏聚焦组队与全组同步专注；2. 新增全组统一专注模式：队长统一设定模式、时长、严格/强制锁机与切屏宽限并一键全队同步开卷，全员实时同频倒计时（晚进可一键加入剩余时长）；3. 组内强制规则一致性：进组后个人专注与待办启动同步锁定全组规则不可私自降级，强锁轮次防队长单方强停绕过双人联锁",
-    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v2.4.0/QingXueBan-v2.4.0.apk",
-    "apkSha256":  "b0af87f041e213c1b3842a04ea76c8790e3bcd1a937f2a69e0da58b297ef47ea",
-    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v2.4.0"
+    "notes":  "1. 新增房主「关闭房间」权限：房主可一键关闭整个共学房间，全员实时退出并自动解除锁机守护；2. 修复双人联锁中房主踢不掉队友及无法直接结束本轮的问题，房主随时可移出成员与结束全队专注；3. 修复右上角切换/重置服务器与关闭多人开关残留离线僵尸成员的问题；4. 新增普通成员双人纯数字密码退房机制：可任选房内 1 位队友发起申请，双方验密同意后原子退出并即时刷新房间列表",
+    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v2.5.0/QingXueBan-v2.5.0.apk",
+    "apkSha256":  "b05691495f00c2489a75ee82e09e170379c63eb8f97035d542d25d2f29f670a9",
+    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v2.5.0"
 }
