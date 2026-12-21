@@ -1,23 +1,29 @@
 import type { ConnectionState, WsServerMessage } from '../types/multiplayer';
 import { toWebSocketUrl } from './multiplayerApi';
 
-const RECONNECT_DELAYS_MS = [1500, 3000, 6000, 15000];
-const HEARTBEAT_INTERVAL_MS = 25000;
+const RECONNECT_DELAYS_MS = [1500, 3000, 6000, 15000, 30000];
+const HEARTBEAT_INTERVAL_MS = 25_000;
+const PONG_TIMEOUT_MS = 8_000;
+const STALE_PROBE_AGE_MS = 20_000;
 
 export interface MultiplayerWsCallbacks {
   onMessage: (msg: WsServerMessage) => void;
   onStateChange: (state: ConnectionState) => void;
 }
 
-/** 管理共学 WebSocket 长连接、心跳与指数退避重连 */
+/** 管理共学 WebSocket 长连接、pong 超时探测、半开自愈与指数退避重连 */
 export class MultiplayerWsClient {
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
   private heartbeatTimer: number | null = null;
+  private pongTimeoutTimer: number | null = null;
   private attempt = 0;
   private manualClosed = true;
+  private authRejected = false;
+  private lastMessageAt = 0;
   private currentUrl = '';
   private callbacks: MultiplayerWsCallbacks;
+  private onOnlineBound = () => this.reconnectNow();
 
   constructor(callbacks: MultiplayerWsCallbacks) {
     this.callbacks = callbacks;
@@ -33,14 +39,44 @@ export class MultiplayerWsClient {
     }
     this.disconnect();
     this.manualClosed = false;
+    this.authRejected = false;
     this.currentUrl = wsUrl;
     this.attempt = 0;
+    window.addEventListener('online', this.onOnlineBound);
     this.openSocket('connecting');
   }
 
+  stopReconnect(): void {
+    this.authRejected = true;
+    this.clearReconnectTimer();
+    this.clearHeartbeatTimer();
+    this.clearPongTimeout();
+    if (this.ws) {
+      const sock = this.ws;
+      this.ws = null;
+      try {
+        sock.onopen = null;
+        sock.onmessage = null;
+        sock.onerror = null;
+        sock.onclose = null;
+        sock.close(1000, 'auth_invalid');
+      } catch {
+        // 忽略关闭异常
+      }
+    }
+    this.callbacks.onStateChange('disconnected');
+  }
+
   reconnectNow(): void {
-    if (this.manualClosed || !this.currentUrl) return;
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+    if (this.manualClosed || this.authRejected || !this.currentUrl) return;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      // 若超过 20 秒未收到任何帧，主动发送 ping 探测是否半开僵尸连接
+      if (Date.now() - this.lastMessageAt > STALE_PROBE_AGE_MS) {
+        this.sendPingProbe(4000);
+      }
+      return;
+    }
+    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
       return;
     }
     this.clearReconnectTimer();
@@ -49,8 +85,11 @@ export class MultiplayerWsClient {
 
   disconnect(): void {
     this.manualClosed = true;
+    this.authRejected = false;
+    window.removeEventListener('online', this.onOnlineBound);
     this.clearReconnectTimer();
     this.clearHeartbeatTimer();
+    this.clearPongTimeout();
     if (this.ws) {
       const sock = this.ws;
       this.ws = null;
@@ -68,7 +107,7 @@ export class MultiplayerWsClient {
   }
 
   private openSocket(initialState: ConnectionState): void {
-    if (this.manualClosed || !this.currentUrl) return;
+    if (this.manualClosed || this.authRejected || !this.currentUrl) return;
     this.callbacks.onStateChange(initialState);
     let sock: WebSocket;
     try {
@@ -82,12 +121,15 @@ export class MultiplayerWsClient {
     sock.onopen = () => {
       if (this.ws !== sock) return;
       this.attempt = 0;
+      this.lastMessageAt = Date.now();
       this.callbacks.onStateChange('connected');
       this.startHeartbeat();
     };
 
     sock.onmessage = (evt) => {
       if (this.ws !== sock) return;
+      this.lastMessageAt = Date.now();
+      this.clearPongTimeout();
       try {
         const msg = JSON.parse(String(evt.data)) as WsServerMessage;
         this.callbacks.onMessage(msg);
@@ -104,7 +146,8 @@ export class MultiplayerWsClient {
       if (this.ws !== sock) return;
       this.ws = null;
       this.clearHeartbeatTimer();
-      if (this.manualClosed) {
+      this.clearPongTimeout();
+      if (this.manualClosed || this.authRejected) {
         this.callbacks.onStateChange('disconnected');
         return;
       }
@@ -112,16 +155,34 @@ export class MultiplayerWsClient {
     };
   }
 
+  private sendPingProbe(timeoutMs: number): void {
+    const sock = this.ws;
+    if (!sock || sock.readyState !== WebSocket.OPEN) return;
+    try {
+      sock.send(JSON.stringify({ type: 'ping' }));
+      this.clearPongTimeout();
+      this.pongTimeoutTimer = window.setTimeout(() => {
+        if (this.ws === sock) {
+          try {
+            sock.close(4001, 'pong_timeout');
+          } catch {
+            // 忽略关闭异常
+          }
+        }
+      }, timeoutMs);
+    } catch {
+      try {
+        sock.close(4001, 'ping_send_failed');
+      } catch {
+        // 忽略关闭异常
+      }
+    }
+  }
+
   private startHeartbeat(): void {
     this.clearHeartbeatTimer();
     this.heartbeatTimer = window.setInterval(() => {
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        try {
-          this.ws.send(JSON.stringify({ type: 'ping' }));
-        } catch {
-          // 发送失败等待关闭事件重连
-        }
-      }
+      this.sendPingProbe(PONG_TIMEOUT_MS);
     }, HEARTBEAT_INTERVAL_MS);
   }
 
@@ -134,6 +195,13 @@ export class MultiplayerWsClient {
       this.reconnectTimer = null;
       this.openSocket('reconnecting');
     }, delay);
+  }
+
+  private clearPongTimeout(): void {
+    if (this.pongTimeoutTimer !== null) {
+      window.clearTimeout(this.pongTimeoutTimer);
+      this.pongTimeoutTimer = null;
+    }
   }
 
   private clearReconnectTimer(): void {

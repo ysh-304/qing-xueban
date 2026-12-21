@@ -4,7 +4,7 @@ import { ModalShell } from './ModalShell';
 import { useFocus } from '../context/FocusContext';
 import { useAppData } from '../context/AppDataContext';
 import { ABANDON_REASONS } from '../db/defaults';
-import { saveProofImage } from '../db/imageStore';
+import { deleteProofImage, saveProofImage } from '../db/imageStore';
 import { formatDurationZh } from '../utils/dateAndStats';
 
 export function FocusFinishModal() {
@@ -53,7 +53,11 @@ export function FocusFinishModal() {
     if (!file) return;
     try {
       setCompressing(true);
+      const prevId = proofImageId;
       const saved = await saveProofImage(file);
+      if (prevId) {
+        void deleteProofImage(prevId).catch(() => {});
+      }
       setProofImageId(saved.id);
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       setPreviewUrl(URL.createObjectURL(saved.blob));
@@ -128,7 +132,7 @@ export function FocusFinishModal() {
       {/* 专注结束留痕弹窗 */}
       <ModalShell
         open={Boolean(pendingFinishDraft)}
-        onClose={dismissFinishDraft}
+        onClose={() => void dismissFinishDraft(proofImageId)}
         title="本轮专注结算与留痕"
       >
         {pendingFinishDraft && (
@@ -187,7 +191,9 @@ export function FocusFinishModal() {
                   <button
                     type="button"
                     onClick={() => {
+                      const oldId = proofImageId;
                       setProofImageId(undefined);
+                      if (oldId) void deleteProofImage(oldId).catch(() => {});
                       if (previewUrl) URL.revokeObjectURL(previewUrl);
                       setPreviewUrl(null);
                     }}

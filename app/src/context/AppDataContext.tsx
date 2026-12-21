@@ -1,5 +1,4 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import type {
@@ -26,7 +25,7 @@ import {
   removeProofImageFromSession,
   STORES,
 } from '../db/database';
-import { createDefaultSettings } from '../db/defaults';
+import { createDefaultSettings, getLocalMonthKey } from '../db/defaults';
 import {
   buildCountdownRecord,
   buildImportedTasks,
@@ -46,7 +45,13 @@ import {
   shiftDateKey,
   type StreakInfo,
 } from '../utils/dateAndStats';
-import { buildWidgetSnapshot, consumeWidgetPending, syncWidgetSnapshot } from '../utils/widgetBridge';
+import {
+  buildWidgetSnapshot,
+  consumeWidgetPending,
+  subscribeWidgetLaunch,
+  syncWidgetSnapshot,
+} from '../utils/widgetBridge';
+import { subscribeAppActive } from '../utils/appLifecycle';
 import { ToastOverlay, type ToastItem } from '../components/ToastOverlay';
 
 export type TabKey = 'today' | 'focus' | 'multiplayer' | 'review' | 'profile';
@@ -127,6 +132,10 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   const [templates, setTemplates] = useState<PlanTemplate[]>([]);
   const [dailySummaries, setDailySummaries] = useState<DailySummary[]>([]);
   const [settings, setSettings] = useState<AppSettings>(() => createDefaultSettings());
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
+  const settingsWriteChainRef = useRef<Promise<unknown>>(Promise.resolve());
+  const [widgetFlushed, setWidgetFlushed] = useState(false);
   const [storageStats, setStorageStats] = useState<StorageStats>({
     dataBytesEstimate: 0,
     imageBytes: 0,
@@ -164,20 +173,39 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     [],
   );
 
-  // 合并写后刷新与汇总重算，消除连续两次全量 setState 渲染
+  // 合并写后刷新与汇总重算；常规任务/计时写跳过全量图片统计扫描
   const refreshAfterWrite = useCallback(
-    async (recomputeGoalMin?: number) => {
+    async (recomputeGoalMin?: number, refreshStats = false) => {
       const summaries =
         recomputeGoalMin !== undefined
           ? await recomputeDailySummaries(recomputeGoalMin, calculateFocusScore)
           : undefined;
-      const [data, stats] = await Promise.all([loadAllData(), getStorageStats()]);
-      applyLoadedData(data, stats, summaries);
+      const [data, stats] = await Promise.all([
+        loadAllData(),
+        refreshStats ? getStorageStats() : Promise.resolve(undefined),
+      ]);
+      if (stats) {
+        applyLoadedData(data, stats, summaries);
+      } else {
+        setSubjects(data.subjects);
+        setTasks(data.tasks);
+        setSessions(data.sessions);
+        setCountdowns(data.countdowns);
+        setTemplates(data.templates);
+        setDailySummaries(summaries ?? data.dailySummaries);
+        setSettings(data.settings);
+        mirrorTheme(data.settings.theme);
+        setStorageStats((prev) => ({
+          ...prev,
+          sessionCount: data.sessions.length,
+          taskCount: data.tasks.length,
+        }));
+      }
     },
     [applyLoadedData],
   );
 
-  const reloadAll = useCallback(() => refreshAfterWrite(), [refreshAfterWrite]);
+  const reloadAll = useCallback(() => refreshAfterWrite(undefined, true), [refreshAfterWrite]);
 
   useEffect(() => {
     let alive = true;
@@ -222,18 +250,31 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
   const streakInfo = useMemo(() => calculateStreaks(dailySummaries, todayKey), [dailySummaries, todayKey]);
 
-  const updateSettings = useCallback(
-    async (patch: Partial<AppSettings>) => {
-      const next: AppSettings = { ...settings, ...patch, id: 'singleton' };
+  const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
+    const run = async () => {
+      const prev = settingsRef.current;
+      const next: AppSettings = { ...prev, ...patch, id: 'singleton' };
+      settingsRef.current = next;
       await putOne(STORES.settings, next);
       setSettings(next);
       if (patch.theme) mirrorTheme(patch.theme);
-      if (patch.dailyGoalMin !== undefined && patch.dailyGoalMin !== settings.dailyGoalMin) {
+      if (patch.dailyGoalMin !== undefined && patch.dailyGoalMin !== prev.dailyGoalMin) {
         setDailySummaries(await recomputeDailySummaries(next.dailyGoalMin, calculateFocusScore));
       }
-    },
-    [settings],
-  );
+    };
+    const nextPromise = settingsWriteChainRef.current.then(run, run);
+    settingsWriteChainRef.current = nextPromise.catch(() => {});
+    await nextPromise;
+  }, []);
+
+  // 常驻跨月时自动刷新每月 2 张保护卡
+  useEffect(() => {
+    if (!ready) return;
+    const monthKey = getLocalMonthKey();
+    if (settings.protectCardMonthKey && settings.protectCardMonthKey !== monthKey) {
+      void updateSettings({ protectCardMonthKey: monthKey, protectCardsRemaining: 2 });
+    }
+  }, [ready, todayKey, settings.protectCardMonthKey, updateSettings]);
 
   const saveSubject = useCallback(
     async (input: Omit<Subject, 'createdAt' | 'updatedAt' | 'id'> & { id?: string }): Promise<Subject> => {
@@ -317,31 +358,60 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     return updates.length;
   }, [tasks, todayKey, refreshAfterWrite, settings.dailyGoalMin, toast]);
 
-  // 每天首次进入或跨零点时自动补齐每日重复习惯任务（单日仅跑一次）
+  // 每天首次进入或跨零点时自动补齐每日重复习惯任务（写入成功后再落盘当日已同步标记）
   useEffect(() => {
     if (!ready) return;
     const syncKey = 'qxb_daily_habits_synced_date';
     try {
       if (localStorage.getItem(syncKey) === todayKey) return;
-      localStorage.setItem(syncKey, todayKey);
     } catch {
       return;
     }
     const toCreate = buildDailyHabitTasksForDate(tasks, todayKey);
-    if (toCreate.length === 0) return;
+    if (toCreate.length === 0) {
+      try {
+        localStorage.setItem(syncKey, todayKey);
+      } catch {}
+      return;
+    }
+    let cancelled = false;
     void (async () => {
-      await putMany(STORES.tasks, toCreate);
-      await refreshAfterWrite(settings.dailyGoalMin);
-      toast(`已自动生成 ${toCreate.length} 项每日习惯待办`, 'info');
+      try {
+        await putMany(STORES.tasks, toCreate);
+        try {
+          localStorage.setItem(syncKey, todayKey);
+        } catch {}
+        if (!cancelled) {
+          await refreshAfterWrite(settingsRef.current.dailyGoalMin);
+          toast(`已自动生成 ${toCreate.length} 项每日习惯待办`, 'info');
+        }
+      } catch {
+        // 写库失败不写入标记，下次进入自动重试
+      }
     })();
-  }, [ready, todayKey, tasks, refreshAfterWrite, settings.dailyGoalMin, toast]);
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, todayKey, tasks, refreshAfterWrite, toast]);
 
   const removeTask = useCallback(
     async (taskId: string) => {
+      const target = tasks.find((t) => t.id === taskId);
       await deleteOne(STORES.tasks, taskId);
-      await refreshAfterWrite(settings.dailyGoalMin);
+      // 删除每日习惯任务时，同步关闭历史同名记录的 repeatDaily，防次日复活
+      if (target?.repeatDaily) {
+        const titleKey = target.title.trim();
+        const now = Date.now();
+        const related = tasks
+          .filter((t) => t.id !== taskId && t.repeatDaily && t.title.trim() === titleKey)
+          .map((t) => ({ ...t, repeatDaily: false, updatedAt: now }));
+        if (related.length > 0) {
+          await putMany(STORES.tasks, related);
+        }
+      }
+      await refreshAfterWrite(settingsRef.current.dailyGoalMin);
     },
-    [refreshAfterWrite, settings.dailyGoalMin],
+    [tasks, refreshAfterWrite],
   );
 
   const saveCountdown = useCallback(
@@ -432,16 +502,16 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       const target = sessions.find((s) => s.id === sessionId);
       if (target?.proofImageId) await removeProofImageFromSession(sessionId, target.proofImageId);
       await deleteOne(STORES.sessions, sessionId);
-      await refreshAfterWrite(settings.dailyGoalMin);
+      await refreshAfterWrite(settingsRef.current.dailyGoalMin, Boolean(target?.proofImageId));
       toast('已删除该条学习记录', 'info');
     },
-    [sessions, refreshAfterWrite, settings.dailyGoalMin, toast],
+    [sessions, refreshAfterWrite, toast],
   );
 
   const removeSessionImage = useCallback(
     async (sessionId: string, imageId: string) => {
       await removeProofImageFromSession(sessionId, imageId);
-      await refreshAfterWrite();
+      await refreshAfterWrite(undefined, true);
       toast('已移除留痕图片（文字记录已保留）', 'info');
     },
     [refreshAfterWrite, toast],
@@ -450,7 +520,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   const pruneImagesOlderThan = useCallback(
     async (days: number): Promise<number> => {
       const count = await pruneOldProofImages(days);
-      await refreshAfterWrite();
+      await refreshAfterWrite(undefined, true);
       return count;
     },
     [refreshAfterWrite],
@@ -510,9 +580,19 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   }, [currentWidgetSnap, toast]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || !widgetFlushed) return;
     void syncWidgetSnapshot(currentWidgetSnap());
-  }, [ready, currentWidgetSnap]);
+  }, [ready, widgetFlushed, currentWidgetSnap]);
+
+  const applyWidgetLaunch = useCallback((actionType: 'new_task' | 'micro5' | 'start_focus') => {
+    if (actionType === 'start_focus') {
+      setActiveTab('focus');
+    } else {
+      setActiveTab('today');
+      launchSeqRef.current += 1;
+      setWidgetLaunchSignal({ type: actionType, seq: launchSeqRef.current });
+    }
+  }, []);
 
   const flushWidgetPending = useCallback(async () => {
     if (!Capacitor.isNativePlatform()) return;
@@ -536,79 +616,126 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         changed += 1;
       }
       if (changed > 0) {
-        await refreshAfterWrite(settings.dailyGoalMin);
+        await refreshAfterWrite(settingsRef.current.dailyGoalMin);
         toast(`已同步桌面小组件勾选的 ${changed} 项待办`, 'success');
       }
     }
     if (launchAction) {
-      if (launchAction.type === 'start_focus') {
-        setActiveTab('focus');
-      } else {
-        setActiveTab('today');
-        launchSeqRef.current += 1;
-        setWidgetLaunchSignal({ type: launchAction.type, seq: launchSeqRef.current });
-      }
+      applyWidgetLaunch(launchAction.type);
     }
-  }, [refreshAfterWrite, settings.dailyGoalMin, toast]);
+  }, [applyWidgetLaunch, refreshAfterWrite, toast]);
 
   useEffect(() => {
     if (!ready) return;
-    void flushWidgetPending();
-    if (!Capacitor.isNativePlatform()) return;
-    let handle: { remove: () => Promise<void> } | null = null;
-    void CapApp.addListener('appStateChange', ({ isActive }) => {
-      if (isActive) void flushWidgetPending();
-    }).then((h) => {
-      handle = h;
+    let alive = true;
+    void flushWidgetPending().finally(() => {
+      if (alive) setWidgetFlushed(true);
+    });
+    if (!Capacitor.isNativePlatform()) {
+      return () => {
+        alive = false;
+      };
+    }
+    const unsubActive = subscribeAppActive(() => {
+      void flushWidgetPending();
+    });
+    const unsubLaunch = subscribeWidgetLaunch((action) => {
+      applyWidgetLaunch(action.type);
     });
     return () => {
-      void handle?.remove();
+      alive = false;
+      unsubActive();
+      unsubLaunch();
     };
-  }, [ready, flushWidgetPending]);
+  }, [ready, flushWidgetPending, applyWidgetLaunch]);
 
-  const value: AppDataContextValue = {
-    ready,
-    todayKey,
-    activeTab,
-    setActiveTab,
-    subjects,
-    subjectMap,
-    tasks,
-    sessions,
-    countdowns,
-    templates,
-    dailySummaries,
-    settings,
-    storageStats,
-    streakInfo,
-    isDark,
-    widgetLaunchSignal,
-    clearWidgetLaunchSignal,
-    syncWidgetNow,
-    toast,
-    reloadAll,
-    updateSettings,
-    saveSubject,
-    removeSubject,
-    saveTask,
-    toggleTaskComplete,
-    postponeTaskToDate,
-    postponeTaskToTomorrow,
-    rolloverYesterdayTasks,
-    removeTask,
-    saveCountdown,
-    removeCountdown,
-    pinCountdown,
-    saveTemplate,
-    removeTemplate,
-    importTemplateToDate,
-    saveSession,
-    updateSessionReflection,
-    removeSession,
-    removeSessionImage,
-    pruneImagesOlderThan,
-    useProtectCardForDate,
-  };
+  const value = useMemo<AppDataContextValue>(
+    () => ({
+      ready,
+      todayKey,
+      activeTab,
+      setActiveTab,
+      subjects,
+      subjectMap,
+      tasks,
+      sessions,
+      countdowns,
+      templates,
+      dailySummaries,
+      settings,
+      storageStats,
+      streakInfo,
+      isDark,
+      widgetLaunchSignal,
+      clearWidgetLaunchSignal,
+      syncWidgetNow,
+      toast,
+      reloadAll,
+      updateSettings,
+      saveSubject,
+      removeSubject,
+      saveTask,
+      toggleTaskComplete,
+      postponeTaskToDate,
+      postponeTaskToTomorrow,
+      rolloverYesterdayTasks,
+      removeTask,
+      saveCountdown,
+      removeCountdown,
+      pinCountdown,
+      saveTemplate,
+      removeTemplate,
+      importTemplateToDate,
+      saveSession,
+      updateSessionReflection,
+      removeSession,
+      removeSessionImage,
+      pruneImagesOlderThan,
+      useProtectCardForDate,
+    }),
+    [
+      ready,
+      todayKey,
+      activeTab,
+      subjects,
+      subjectMap,
+      tasks,
+      sessions,
+      countdowns,
+      templates,
+      dailySummaries,
+      settings,
+      storageStats,
+      streakInfo,
+      isDark,
+      widgetLaunchSignal,
+      clearWidgetLaunchSignal,
+      syncWidgetNow,
+      toast,
+      reloadAll,
+      updateSettings,
+      saveSubject,
+      removeSubject,
+      saveTask,
+      toggleTaskComplete,
+      postponeTaskToDate,
+      postponeTaskToTomorrow,
+      rolloverYesterdayTasks,
+      removeTask,
+      saveCountdown,
+      removeCountdown,
+      pinCountdown,
+      saveTemplate,
+      removeTemplate,
+      importTemplateToDate,
+      saveSession,
+      updateSessionReflection,
+      removeSession,
+      removeSessionImage,
+      pruneImagesOlderThan,
+      useProtectCardForDate,
+    ],
+  );
 
   return (
     <AppDataContext.Provider value={value}>

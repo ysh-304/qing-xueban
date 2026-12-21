@@ -104,15 +104,19 @@ public class FocusWakeScheduler {
         try {
             AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
             if (am == null) return;
-            PendingIntent opPi = buildServicePi(REQ_ALARM_CHECK, FocusGuardConfig.ACTION_ALARM_CHECK);
             boolean canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms();
             if (canExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                PendingIntent opPi = buildServicePi(REQ_ALARM_CHECK, FocusGuardConfig.ACTION_ALARM_CHECK);
                 Intent showIntent = new Intent(ctx, MainActivity.class);
                 showIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                 PendingIntent showPi = PendingIntent.getActivity(ctx, REQ_ALARM_SHOW, showIntent, immutableFlags());
                 long triggerWallMs = System.currentTimeMillis() + safeDelay;
                 am.setAlarmClock(new AlarmManager.AlarmClockInfo(triggerWallMs, showPi), opPi);
             } else {
+                // Android 12+ 无精确闹钟权限时改走 BroadcastReceiver，避免后台 getForegroundService 抛异常崩溃
+                PendingIntent opPi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    ? buildBroadcastPi(REQ_ALARM_CHECK, FocusGuardConfig.ACTION_ALARM_CHECK)
+                    : buildServicePi(REQ_ALARM_CHECK, FocusGuardConfig.ACTION_ALARM_CHECK);
                 am.setAndAllowWhileIdle(
                     AlarmManager.ELAPSED_REALTIME_WAKEUP,
                     SystemClock.elapsedRealtime() + safeDelay,
@@ -145,15 +149,18 @@ public class FocusWakeScheduler {
         try {
             AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
             if (am == null) return;
-            PendingIntent pi = buildServicePi(REQ_ALARM_FINISH, FocusGuardConfig.ACTION_ALARM_FINISH);
             long triggerWallMs = Math.max(System.currentTimeMillis() + 1_000L, endAtMs + 200L);
             boolean canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms();
             if (canExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                PendingIntent pi = buildServicePi(REQ_ALARM_FINISH, FocusGuardConfig.ACTION_ALARM_FINISH);
                 Intent showIntent = new Intent(ctx, MainActivity.class);
                 showIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                 PendingIntent showPi = PendingIntent.getActivity(ctx, REQ_ALARM_SHOW, showIntent, immutableFlags());
                 am.setAlarmClock(new AlarmManager.AlarmClockInfo(triggerWallMs, showPi), pi);
             } else {
+                PendingIntent pi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    ? buildBroadcastPi(REQ_ALARM_FINISH, FocusGuardConfig.ACTION_ALARM_FINISH)
+                    : buildServicePi(REQ_ALARM_FINISH, FocusGuardConfig.ACTION_ALARM_FINISH);
                 long delayMs = Math.max(1_000L, triggerWallMs - System.currentTimeMillis());
                 am.setAndAllowWhileIdle(
                     AlarmManager.ELAPSED_REALTIME_WAKEUP,
@@ -178,6 +185,12 @@ public class FocusWakeScheduler {
             return PendingIntent.getForegroundService(ctx, requestCode, intent, immutableFlags());
         }
         return PendingIntent.getService(ctx, requestCode, intent, immutableFlags());
+    }
+
+    private PendingIntent buildBroadcastPi(int requestCode, String action) {
+        Intent intent = new Intent(ctx, FocusGuardAlarmReceiver.class);
+        intent.setAction(action);
+        return PendingIntent.getBroadcast(ctx, requestCode, intent, immutableFlags());
     }
 
     private void cancelServiceAlarm(int requestCode, String action) {

@@ -16,6 +16,7 @@ export interface RemoteReleaseInfo {
   publishedAt: string;
   notes: string;
   apkUrl: string;
+  apkSha256?: string;
   mirrorApkUrl: string;
   candidateUrls: string[];
   releasePageUrl: string;
@@ -47,9 +48,11 @@ interface ApkUpdaterNativePlugin {
     status: number;
     body: string;
   }>;
+  checkCachedApk(options: { filePath: string }): Promise<{ exists: boolean; sizeBytes: number }>;
   downloadAndVerifyApk(options: {
     urls: string[];
     fileName: string;
+    expectedSha256?: string;
   }): Promise<{
     ok: boolean;
     filePath: string;
@@ -145,18 +148,15 @@ async function fetchWithTimeout(url: string, timeoutMs = 4500): Promise<Response
 }
 
 /**
- * 原生端优先走 ApkUpdater.fetchText（绕过 WebView CORS），失败或网页端回退 fetch
+ * 原生端直接走 ApkUpdater.fetchText（绕过 WebView CORS 且避免超时后双倍等待），网页端走 fetch
  */
 async function fetchJsonSmart(url: string, timeoutMs = 4500): Promise<unknown> {
   if (Capacitor.isNativePlatform()) {
-    try {
-      const nativeRes = await ApkUpdater.fetchText({ url, timeoutMs });
-      if (nativeRes && typeof nativeRes.body === 'string') {
-        return JSON.parse(nativeRes.body) as unknown;
-      }
-    } catch {
-      // 原生异常时兜底回退 WebView fetch
+    const nativeRes = await ApkUpdater.fetchText({ url, timeoutMs });
+    if (!nativeRes || typeof nativeRes.body !== 'string') {
+      throw new Error('原生更新请求未返回有效内容');
     }
+    return JSON.parse(nativeRes.body) as unknown;
   }
   const res = await fetchWithTimeout(url, timeoutMs);
   if (!res.ok) {
@@ -172,6 +172,7 @@ function parseVersionJsonPayload(json: unknown): RemoteReleaseInfo | null {
     publishedAt?: unknown;
     notes?: unknown;
     apkUrl?: unknown;
+    apkSha256?: unknown;
     releasePageUrl?: unknown;
   };
   if (typeof obj.version !== 'string' || !obj.version.trim()) return null;
@@ -181,6 +182,10 @@ function parseVersionJsonPayload(json: unknown): RemoteReleaseInfo | null {
     typeof obj.apkUrl === 'string' && obj.apkUrl.trim()
       ? obj.apkUrl.trim()
       : `${repoBaseUrl()}/releases/download/v${remoteVer}/QingXueBan-v${remoteVer}.apk`;
+  const apkSha256 =
+    typeof obj.apkSha256 === 'string' && /^[a-fA-F0-9]{64}$/.test(obj.apkSha256.trim())
+      ? obj.apkSha256.trim().toLowerCase()
+      : undefined;
   const apkCandidates = buildApkCandidateUrls(directApk);
 
   return {
@@ -191,6 +196,7 @@ function parseVersionJsonPayload(json: unknown): RemoteReleaseInfo | null {
       : '性能优化与功能更新'
     ).trim(),
     apkUrl: directApk,
+    apkSha256,
     mirrorApkUrl: apkCandidates[0],
     candidateUrls: apkCandidates,
     releasePageUrl:
@@ -331,8 +337,9 @@ export async function checkForAppUpdate(): Promise<
               : parseVersionJsonPayload(payload);
           if (parsed) {
             validInfos.push(parsed);
+            // 至少等 900ms 让更多高速节点返回，避免单一旧缓存节点 350ms 截胡最新版
             if (parsed.hasUpdate && earlyTimer === null && !finished) {
-              earlyTimer = window.setTimeout(finalize, 350);
+              earlyTimer = window.setTimeout(finalize, 900);
             }
           }
         })
@@ -378,21 +385,41 @@ export async function requestNativeInstallPermission(): Promise<boolean> {
 }
 
 let lastCachedApk: CachedApkResult | null = null;
+let inFlightDownload: Promise<
+  { ok: true; cached: CachedApkResult } | { ok: false; message: string }
+> | null = null;
 
 export function getCachedApkForVersion(version: string): CachedApkResult | null {
   if (lastCachedApk && lastCachedApk.version === version) return lastCachedApk;
   return null;
 }
 
-/** App 内原生多线路下载与三重 APK 校验（不经过手机自带浏览器） */
+export function clearCachedApk(): void {
+  lastCachedApk = null;
+}
+
+/** App 内原生多线路下载与五重 APK 校验（带缓存存在性复查与并发防重锁） */
 export async function downloadVerifiedApkInApp(
   info: RemoteReleaseInfo,
   onProgress: (pct: number, stageText: string) => void,
 ): Promise<{ ok: true; cached: CachedApkResult } | { ok: false; message: string }> {
   const existing = getCachedApkForVersion(info.version);
   if (existing) {
-    onProgress(100, '安装包已在本地校验就绪');
-    return { ok: true, cached: existing };
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const check = await ApkUpdater.checkCachedApk({ filePath: existing.filePath });
+        if (check?.exists) {
+          onProgress(100, '安装包已在本地校验就绪');
+          return { ok: true, cached: existing };
+        }
+      } catch {
+        // 校验失败时继续重下
+      }
+      lastCachedApk = null;
+    } else {
+      onProgress(100, '安装包已在本地校验就绪');
+      return { ok: true, cached: existing };
+    }
   }
 
   if (!Capacitor.isNativePlatform()) {
@@ -403,45 +430,55 @@ export async function downloadVerifiedApkInApp(
     };
   }
 
-  const fileName = `轻学伴-v${info.version}.apk`;
-  let listener: PluginListenerHandle | null = null;
-  try {
-    listener = await ApkUpdater.addListener('downloadProgress', (evt) => {
-      onProgress(
-        typeof evt.percent === 'number' ? evt.percent : 10,
-        evt.stage || '正在下载更新包...',
-      );
-    });
-
-    onProgress(2, '正在连接高速更新节点...');
-    const dlRes = await ApkUpdater.downloadAndVerifyApk({
-      urls:
-        info.candidateUrls && info.candidateUrls.length > 0
-          ? info.candidateUrls
-          : buildApkCandidateUrls(info.apkUrl),
-      fileName,
-    });
-
-    const cached: CachedApkResult = {
-      version: info.version,
-      filePath: dlRes.filePath,
-      contentUri: dlRes.contentUri,
-      sizeBytes: dlRes.sizeBytes,
-    };
-    lastCachedApk = cached;
-    onProgress(100, '安装包完整性校验通过');
-    return { ok: true, cached };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : '网络异常';
-    return {
-      ok: false,
-      message: `${msg}（可尝试切换网络或点击下方备用通道）`,
-    };
-  } finally {
-    if (listener) {
-      await listener.remove().catch(() => {});
-    }
+  if (inFlightDownload) {
+    return inFlightDownload;
   }
+
+  const fileName = `轻学伴-v${info.version}.apk`;
+  inFlightDownload = (async () => {
+    let listener: PluginListenerHandle | null = null;
+    try {
+      listener = await ApkUpdater.addListener('downloadProgress', (evt) => {
+        onProgress(
+          typeof evt.percent === 'number' ? evt.percent : 10,
+          evt.stage || '正在下载更新包...',
+        );
+      });
+
+      onProgress(2, '正在连接高速更新节点...');
+      const dlRes = await ApkUpdater.downloadAndVerifyApk({
+        urls:
+          info.candidateUrls && info.candidateUrls.length > 0
+            ? info.candidateUrls
+            : buildApkCandidateUrls(info.apkUrl),
+        fileName,
+        expectedSha256: info.apkSha256,
+      });
+
+      const cached: CachedApkResult = {
+        version: info.version,
+        filePath: dlRes.filePath,
+        contentUri: dlRes.contentUri,
+        sizeBytes: dlRes.sizeBytes,
+      };
+      lastCachedApk = cached;
+      onProgress(100, '安装包完整性校验通过');
+      return { ok: true as const, cached };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '网络异常';
+      return {
+        ok: false as const,
+        message: `${msg}（可尝试切换网络或点击下方备用通道）`,
+      };
+    } finally {
+      if (listener) {
+        await listener.remove().catch(() => {});
+      }
+      inFlightDownload = null;
+    }
+  })();
+
+  return inFlightDownload;
 }
 
 /** 调起安卓原生系统安装器进行同签名覆盖升级 */
@@ -468,6 +505,9 @@ export async function triggerNativeApkInstall(
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : '未知错误';
+    if (msg.includes('不存在')) {
+      lastCachedApk = null;
+    }
     return {
       ok: false,
       message: `系统安装器被拦截（${msg}），可点击下方“转发到 QQ 安装”或“存到 Download 目录”`,
@@ -509,6 +549,9 @@ export async function saveVerifiedApkToPhoneDownloads(
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : '保存失败';
+    if (msg.includes('不存在')) {
+      lastCachedApk = null;
+    }
     return { ok: false, message: msg };
   }
 }

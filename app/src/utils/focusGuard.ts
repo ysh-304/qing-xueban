@@ -43,6 +43,7 @@ interface FocusGuardNative {
     endAtMs: number;
     strictMode: boolean;
     forceLock: boolean;
+    coopLockRequired?: boolean;
     leaveGraceSec: number;
     lockPin: string;
     pinMode: 'custom' | 'random';
@@ -78,8 +79,9 @@ export function generateRandomPin(length: number = 6): string {
 }
 
 export function verifyLockPin(input: string, expected: string): boolean {
-  if (!expected) return true;
-  return input.trim() === expected.trim();
+  const exp = expected.trim();
+  if (!exp) return false;
+  return input.trim() === exp;
 }
 
 export function normalizeLockMotto(raw: string | undefined, fallback: string, maxLen: number = 60): string {

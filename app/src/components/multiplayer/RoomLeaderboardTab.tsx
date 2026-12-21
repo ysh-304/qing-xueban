@@ -23,7 +23,9 @@ export function RoomLeaderboardTab({
 }: RoomLeaderboardTabProps) {
   const [mode, setMode] = useState<'today' | 'week'>('today');
   const [editingGoal, setEditingGoal] = useState(false);
-  const [goalHoursInput, setGoalHoursInput] = useState(Math.max(1, Math.round(room.weeklyGoalMin / 60)));
+  const [goalHoursInput, setGoalHoursInput] = useState(
+    String(Math.max(1, Math.round(room.weeklyGoalMin / 60))),
+  );
 
   const sorted = useMemo(() => {
     const list = members.slice();
@@ -58,7 +60,7 @@ export function RoomLeaderboardTab({
             <button
               type="button"
               onClick={() => {
-                setGoalHoursInput(Math.max(1, Math.round(room.weeklyGoalMin / 60)));
+                setGoalHoursInput(String(Math.max(1, Math.round(room.weeklyGoalMin / 60))));
                 setEditingGoal((v) => !v);
               }}
               className="rounded-xl bg-white/15 px-2.5 py-1 text-xs font-semibold hover:bg-white/25"
@@ -89,14 +91,16 @@ export function RoomLeaderboardTab({
               min={1}
               max={168}
               value={goalHoursInput}
-              onChange={(e) => setGoalHoursInput(Math.min(168, Math.max(1, Number(e.target.value) || 1)))}
+              onChange={(e) => setGoalHoursInput(e.target.value)}
               className="w-24 rounded-xl bg-white/15 px-3 py-1.5 text-center text-sm font-bold text-white outline-none"
             />
             <span className="text-xs text-blue-100">小时 / 周</span>
             <button
               type="button"
               onClick={async () => {
-                const ok = await onUpdateGoal(goalHoursInput * 60);
+                const clamped = Math.min(168, Math.max(1, Math.round(Number(goalHoursInput) || 10)));
+                setGoalHoursInput(String(clamped));
+                const ok = await onUpdateGoal(clamped * 60);
                 if (ok) setEditingGoal(false);
               }}
               className="ml-auto rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-blue-900"

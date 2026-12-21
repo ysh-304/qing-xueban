@@ -25,7 +25,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
     private static final long REPEAT_ALERT_INTERVAL_MS = 15_000L;
     private static final long OVERLAY_RETRY_INTERVAL_MS = 3_000L;
     private static final long WHITELIST_ALARM_USAGE_MS = 3_000L;
-    private static final long WHITELIST_ALARM_A11Y_MS = 5_000L;
+    private static final long WHITELIST_ALARM_A11Y_MS = 15_000L;
     private static final long FAST_POLL_INTERVAL_MS = 400L;
     private static final long NORMAL_POLL_INTERVAL_MS = 1_000L;
 
@@ -78,7 +78,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
 
     public static void stopActive() {
         FocusGuardService inst = sInstance;
-        if (inst != null) inst.handler.post(inst::stopGuardCleanly);
+        if (inst != null) inst.handler.post(() -> inst.stopGuardCleanly(true));
     }
 
     public static void updateCoopLockRequired(boolean required) {
@@ -90,6 +90,17 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
             inst.config.saveActiveState(inst);
             inst.overlayController.updateCoopLockMode(required);
         });
+    }
+
+    /** 同步清除内存中已消费的一次性标志，避免后续分心写回导致幽灵循环重弹 */
+    public static void clearTransientFlags() {
+        FocusGuardService inst = sInstance;
+        if (inst == null) return;
+        FocusGuardConfig cfg = inst.config;
+        if (cfg != null) {
+            cfg.coopUnlockRequested = false;
+            cfg.unlockedEarlyByPin = false;
+        }
     }
 
     public static void onAccessibilityPackageChanged(String pkg, String cls) {
@@ -122,8 +133,8 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
     private FocusWakeScheduler wakeScheduler;
     private FocusWhitelistTracker whitelistTracker;
 
-    private FocusGuardConfig config;
-    private boolean isRunning = false;
+    private volatile FocusGuardConfig config;
+    private volatile boolean isRunning = false;
     private boolean inForeground = true;
     private long lastForegroundedWallMs = 0L;
     private long leftElapsedAtMs = 0L;
@@ -171,10 +182,10 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
             FocusGuardConfig saved = FocusGuardConfig.loadActiveState(this);
             if (saved != null) {
                 activateConfig(saved, false);
-            } else {
-                startAsForeground(notifManager.buildAndMarkOngoing(new FocusGuardConfig(), "正在同步专注状态"));
-                stopGuardCleanly();
+                return START_STICKY;
             }
+            startAsForeground(notifManager.buildAndMarkOngoing(new FocusGuardConfig(), "正在同步专注状态"));
+            stopGuardCleanly(true);
             return START_NOT_STICKY;
         }
 
@@ -187,7 +198,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
                 FocusGuardConfig saved = FocusGuardConfig.loadActiveState(this);
                 if (saved == null) {
                     startAsForeground(notifManager.buildAndMarkOngoing(new FocusGuardConfig(), "守护已结束"));
-                    stopGuardCleanly();
+                    stopGuardCleanly(true);
                     return START_NOT_STICKY;
                 }
                 activateConfig(saved, false);
@@ -204,7 +215,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         } else if (FocusGuardConfig.ACTION_RESUME.equals(action)) {
             handleResume(intent.getLongExtra(FocusGuardConfig.EXTRA_END_AT_MS, config != null ? config.endAtMs : 0L));
         } else if (FocusGuardConfig.ACTION_STOP.equals(action)) {
-            stopGuardCleanly();
+            stopGuardCleanly(true);
         }
         return START_STICKY;
     }
@@ -225,6 +236,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         this.inAllowedApp = false;
         this.inForeground = MainActivity.isAppInForeground();
         resetLeaveState();
+        overlayController.resetCooldownForSession(next.sessionId);
         wakeScheduler.resetTracking();
         whitelistTracker.resetAll();
         if (freshStart) config.saveActiveState(this);
@@ -294,6 +306,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         config.isPaused = true;
         config.saveActiveState(this);
         resetLeaveState();
+        handler.removeCallbacks(tickRunnable);
         whitelistTracker.onEnterForeground();
         wakeScheduler.cancelCheckAlarm();
         wakeScheduler.cancelFinishAlarm();
@@ -320,11 +333,11 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
     private void handleFinishIfDue() {
         if (!isRunning || config == null || config.isPaused || config.endAtMs <= 0L) return;
         if (System.currentTimeMillis() >= config.endAtMs) {
+            FocusGuardConfig finishedCfg = config;
             settleOngoingDistractionDuration();
             overlayController.hide();
-            notifManager.cancelAlert();
-            notifManager.sendCompletionNotification(config);
-            stopGuardCleanly();
+            stopGuardCleanly(false);
+            notifManager.sendCompletionNotification(finishedCfg);
         }
     }
 
@@ -351,12 +364,20 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         if (config.isPaused || inForeground || (!config.strictMode && !config.forceLock)) return;
 
         if (!FocusGuardSystemHelper.isScreenInteractive(this)) {
-            resetLeaveState();
+            settleOngoingDistractionDuration();
+            if (overlayController.isShowing()) {
+                // 锁屏遮罩仍在展示时保留 alertedThisLeave，防反复息亮屏重复 +1 分心
+                leftElapsedAtMs = 0L;
+                lastAlertElapsedMs = 0L;
+            } else {
+                resetLeaveState();
+            }
             wakeScheduler.releaseWakeLock();
             wakeScheduler.cancelCheckAlarm();
             return;
         }
         if (FocusGuardSystemHelper.isPhoneCallActive(this)) {
+            settleOngoingDistractionDuration();
             overlayController.hide();
             notifManager.cancelAlert();
             resetLeaveState();
@@ -406,6 +427,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         if (!res.hasTrackingCapability) return false;
 
         if (res.allowed) {
+            settleOngoingDistractionDuration();
             inAllowedApp = true;
             resetLeaveState();
             acquireWakeLock();
@@ -519,7 +541,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         }
     }
 
-    private void stopGuardCleanly() {
+    private void stopGuardCleanly(boolean cancelAlertNotif) {
         settleOngoingDistractionDuration();
         isRunning = false;
         handler.removeCallbacks(tickRunnable);
@@ -529,19 +551,26 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         wakeScheduler.releaseWakeLock();
         FocusGuardConfig.clearActiveState(this);
         overlayController.hide();
-        notifManager.cancelAlert();
+        if (cancelAlertNotif) {
+            notifManager.cancelAlert();
+        }
         stopForeground(true);
         stopSelf();
     }
 
     @Override
     public void onReturnToApp() {
-        overlayController.hide();
         Intent intent = new Intent(this, MainActivity.class);
         intent.setFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
         );
-        startActivity(intent);
+        try {
+            startActivity(intent);
+            overlayController.hide();
+        } catch (Throwable t) {
+            Log.w(TAG, "后台拉起轻学伴失败，保留锁屏遮罩", t);
+            Toast.makeText(this, "请从桌面或通知栏点击轻学伴返回", Toast.LENGTH_SHORT).show();
+        }
     }
 
     @Override
@@ -552,7 +581,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
             config.persistStats(this);
         }
         onReturnToApp();
-        stopGuardCleanly();
+        stopGuardCleanly(true);
     }
 
     @Override
@@ -599,8 +628,11 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         handler.removeCallbacks(tickRunnable);
         whitelistTracker.resetAll();
         wakeScheduler.unregisterScreenListener();
-        wakeScheduler.cancelCheckAlarm();
-        wakeScheduler.cancelFinishAlarm();
+        // 仅在守护已正常结束时取消闹钟；异常被杀时保留硬件闹钟以便自愈拉起
+        if (!FocusGuardConfig.hasActiveState(this)) {
+            wakeScheduler.cancelCheckAlarm();
+            wakeScheduler.cancelFinishAlarm();
+        }
         wakeScheduler.releaseWakeLock();
         overlayController.hide();
     }

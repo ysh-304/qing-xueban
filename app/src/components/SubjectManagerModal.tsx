@@ -97,7 +97,7 @@ export function SubjectManagerModal({
                   >
                     <Pencil className="h-3.5 w-3.5" />
                   </button>
-                  {!s.isDefault && (
+                  {s.id !== 'other' && (
                     <button
                       type="button"
                       onClick={async () => {

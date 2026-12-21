@@ -1,10 +1,22 @@
 import { WebSocketServer } from 'ws';
 
-/** WebSocket 实时广播中心：按 userId 管理多连接，支持房间推送与心跳检测 */
+const MAX_WS_PAYLOAD_BYTES = 16 * 1024;
+const MAX_BUFFERED_AMOUNT_BYTES = 512 * 1024;
+const HEARTBEAT_INTERVAL_MS = 25_000;
+
+/** WebSocket 实时广播中心：按 userId 管理多连接，带背压保护、限额与断线补推 */
 export class WsHub {
-  constructor(db) {
+  constructor(db, options = {}) {
     this.db = db;
-    this.wss = new WebSocketServer({ noServer: true });
+    this.closed = false;
+    this.maxConnections = Number.isFinite(options.maxConnections) ? options.maxConnections : 1000;
+    this.maxSocketsPerUser = Number.isFinite(options.maxSocketsPerUser) ? options.maxSocketsPerUser : 3;
+    this.totalConnections = 0;
+
+    this.wss = new WebSocketServer({
+      noServer: true,
+      maxPayload: MAX_WS_PAYLOAD_BYTES,
+    });
     this.userSockets = new Map();
     this.aliveMap = new WeakMap();
 
@@ -12,7 +24,11 @@ export class WsHub {
       for (const sockets of this.userSockets.values()) {
         for (const ws of sockets) {
           if (this.aliveMap.get(ws) === false) {
-            ws.terminate();
+            try {
+              ws.terminate();
+            } catch {
+              // 忽略断开异常
+            }
             continue;
           }
           this.aliveMap.set(ws, false);
@@ -23,7 +39,7 @@ export class WsHub {
           }
         }
       }
-    }, 35_000);
+    }, HEARTBEAT_INTERVAL_MS);
     this.heartbeatTimer.unref?.();
   }
 
@@ -36,6 +52,23 @@ export class WsHub {
   }
 
   handleUpgrade(req, socket, head) {
+    socket.on('error', () => {
+      // 防止客户端 RST 导致未捕获异常退出进程
+    });
+    if (this.closed) {
+      socket.destroy();
+      return;
+    }
+    if (this.totalConnections >= this.maxConnections) {
+      try {
+        socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+      } catch {
+        // 忽略写入异常
+      }
+      socket.destroy();
+      return;
+    }
+
     let urlObj;
     try {
       urlObj = new URL(req.url || '/', 'http://localhost');
@@ -44,14 +77,36 @@ export class WsHub {
       return;
     }
     if (urlObj.pathname !== '/ws') {
-      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+      try {
+        socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+      } catch {
+        // 忽略写入异常
+      }
       socket.destroy();
       return;
     }
+
     const token = urlObj.searchParams.get('token') || '';
-    const user = this.db.getUserByToken(token);
+    let user = null;
+    try {
+      user = this.db.getUserByToken(token);
+    } catch (err) {
+      console.error('[WS 鉴权读库异常]', err);
+      try {
+        socket.write('HTTP/1.1 500 Internal Server Error\r\n\r\n');
+      } catch {
+        // 忽略写入异常
+      }
+      socket.destroy();
+      return;
+    }
+
     if (!user) {
-      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      try {
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      } catch {
+        // 忽略写入异常
+      }
       socket.destroy();
       return;
     }
@@ -62,12 +117,37 @@ export class WsHub {
   }
 
   registerSocket(userId, ws) {
+    if (this.closed) {
+      try {
+        ws.close(1001, 'server_shutdown');
+      } catch {
+        ws.terminate();
+      }
+      return;
+    }
+
     let set = this.userSockets.get(userId);
+    const wasOffline = !set || set.size === 0;
     if (!set) {
       set = new Set();
       this.userSockets.set(userId, set);
     }
+
+    // 单用户超过上限时踢掉最早的旧连接，防止重连风暴堆积
+    while (set.size >= this.maxSocketsPerUser) {
+      const oldest = set.values().next().value;
+      if (!oldest) break;
+      set.delete(oldest);
+      this.totalConnections = Math.max(0, this.totalConnections - 1);
+      try {
+        oldest.close(4000, 'replaced_by_newer_connection');
+      } catch {
+        oldest.terminate();
+      }
+    }
+
     set.add(ws);
+    this.totalConnections += 1;
     this.aliveMap.set(ws, true);
 
     ws.on('pong', () => {
@@ -87,49 +167,105 @@ export class WsHub {
     });
 
     ws.on('close', () => {
+      let becameOffline = false;
       const sockets = this.userSockets.get(userId);
-      if (sockets) {
-        sockets.delete(ws);
-        if (sockets.size === 0) this.userSockets.delete(userId);
+      if (sockets && sockets.delete(ws)) {
+        this.totalConnections = Math.max(0, this.totalConnections - 1);
+        if (sockets.size === 0) {
+          this.userSockets.delete(userId);
+          becameOffline = true;
+        }
       }
-      if (this.closed) return;
-      const roomCode = this.db.getUserRoomCode(userId);
-      if (roomCode) this.broadcastRoomSnapshot(roomCode);
+      if (this.closed || !becameOffline) return;
+      try {
+        const roomCode = this.db.getUserRoomCode(userId);
+        if (roomCode) this.broadcastRoomSnapshot(roomCode);
+      } catch (err) {
+        console.error('[WS 断连广播异常]', err);
+      }
     });
 
     ws.on('error', () => {
       // 错误由 close 事件统一清理
     });
 
-    const roomCode = this.db.getUserRoomCode(userId);
-    if (roomCode) {
-      this.broadcastRoomSnapshot(roomCode);
-    } else {
-      this.sendJson(ws, { type: 'connected', serverTime: Date.now() });
+    try {
+      const roomCode = this.db.getUserRoomCode(userId);
+      if (roomCode) {
+        if (wasOffline) {
+          this.broadcastRoomSnapshot(roomCode);
+        } else {
+          const snapshot = this.db.getRoomSnapshot(roomCode, this.getOnlineUserIds());
+          if (snapshot) this.sendJson(ws, { type: 'room_snapshot', snapshot });
+        }
+        const requests = this.db.getUserUnlockRequests(userId, roomCode);
+        if (requests.length > 0) {
+          this.sendJson(ws, { type: 'unlock_sync', requests });
+        }
+      } else {
+        this.sendJson(ws, { type: 'connected', serverTime: Date.now() });
+      }
+    } catch (err) {
+      console.error('[WS 建连同步异常]', err);
     }
   }
 
-  sendJson(ws, payload) {
+  sendRaw(ws, serialized) {
     if (ws.readyState !== 1) return;
+    if (ws.bufferedAmount > MAX_BUFFERED_AMOUNT_BYTES) {
+      try {
+        ws.terminate();
+      } catch {
+        // 忽略慢连接强制断开异常
+      }
+      return;
+    }
     try {
-      ws.send(JSON.stringify(payload));
+      ws.send(serialized);
     } catch {
       // 忽略单连接发送失败
     }
   }
 
+  sendJson(ws, payload) {
+    if (ws.readyState !== 1) return;
+    let serialized;
+    try {
+      serialized = JSON.stringify(payload);
+    } catch {
+      return;
+    }
+    this.sendRaw(ws, serialized);
+  }
+
   sendToUser(userId, payload) {
     const sockets = this.userSockets.get(userId);
-    if (!sockets) return;
+    if (!sockets || sockets.size === 0) return;
+    let serialized;
+    try {
+      serialized = JSON.stringify(payload);
+    } catch {
+      return;
+    }
     for (const ws of sockets) {
-      this.sendJson(ws, payload);
+      this.sendRaw(ws, serialized);
     }
   }
 
   broadcastToRoom(roomCode, payload) {
+    let serialized;
+    try {
+      serialized = JSON.stringify(payload);
+    } catch {
+      return;
+    }
     const memberIds = this.db.getRoomMemberIds(roomCode);
     for (const userId of memberIds) {
-      this.sendToUser(userId, payload);
+      const sockets = this.userSockets.get(userId);
+      if (!sockets) continue;
+      for (const ws of sockets) {
+        this.sendRaw(ws, serialized);
+      }
     }
   }
 
@@ -152,6 +288,7 @@ export class WsHub {
       }
     }
     this.userSockets.clear();
+    this.totalConnections = 0;
     this.wss.close();
   }
 }

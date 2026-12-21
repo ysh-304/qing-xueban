@@ -1,14 +1,14 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { App as CapApp } from '@capacitor/app';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import type {
   ActiveFocusState,
   FocusFinishDraft,
   FocusMode,
 } from '../types/models';
-import { generateId } from '../db/imageStore';
+import { deleteProofImage, generateId } from '../db/imageStore';
 import { DEFAULT_LOCK_MOTTO } from '../db/defaults';
 import { playFocusChime, triggerHaptic } from '../utils/feedback';
+import { subscribeAppActive } from '../utils/appLifecycle';
 import {
   buildFocusSessionRecord,
   loadPersistedActiveFocus,
@@ -51,22 +51,30 @@ interface Micro5SuccessState {
   forceLock?: boolean;
 }
 
+export interface GuardedActionRequest {
+  action: 'pause' | 'finish' | 'abandon';
+  seq: number;
+}
+
 interface FocusContextValue {
   active: ActiveFocusState | null;
-  nowMs: number;
   pendingFinishDraft: FocusFinishDraft | null;
   pendingMicro5: Micro5SuccessState | null;
   abandonModalOpen: boolean;
   coopUnlockTriggerSeq: number;
+  guardedActionRequest: GuardedActionRequest | null;
+  requestGuardedAction: (action: 'pause' | 'finish' | 'abandon') => void;
+  clearGuardedActionRequest: () => void;
   clearCoopUnlockTrigger: () => void;
   setActiveCoopLockRequired: (required: boolean) => void;
+  unlockActiveByApproval: () => void;
   openAbandonModal: () => void;
   closeAbandonModal: () => void;
-  startFocus: (opts: StartFocusOptions) => void;
+  startFocus: (opts: StartFocusOptions) => boolean;
   togglePause: () => void;
   finishNow: () => void;
   confirmAbandon: (reason: string) => Promise<void>;
-  dismissFinishDraft: () => void;
+  dismissFinishDraft: (orphanImageId?: string) => Promise<void>;
   commitFinishDraft: (payload: {
     reflection: string;
     proofImageId?: string;
@@ -78,6 +86,7 @@ interface FocusContextValue {
 }
 
 const FocusContext = createContext<FocusContextValue | null>(null);
+const FocusClockContext = createContext<number>(0);
 
 export function FocusProvider({ children }: { children: React.ReactNode }) {
   const { settings, setActiveTab, saveSession, toggleTaskComplete, tasks, toast } =
@@ -89,10 +98,13 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
   const [pendingMicro5, setPendingMicro5] = useState<Micro5SuccessState | null>(null);
   const [abandonModalOpen, setAbandonModalOpen] = useState(false);
   const [coopUnlockTriggerSeq, setCoopUnlockTriggerSeq] = useState(0);
+  const [guardedActionRequest, setGuardedActionRequest] = useState<GuardedActionRequest | null>(null);
 
   const activeRef = useRef<ActiveFocusState | null>(active);
   const lastEventAtRef = useRef<number>(0);
   const completedGuardRef = useRef<string | null>(null);
+  const committingRef = useRef(false);
+  const guardSeqRef = useRef(0);
   const webLeaveTimerRef = useRef<number | null>(null);
   const pomodoroRoundRef = useRef<number>(0);
 
@@ -265,7 +277,18 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         if (Capacitor.isNativePlatform()) {
           void consumeNativeGuardStats().then((stats) => {
             if (!stats || stats.sessionId !== cur.sessionId) return;
+            const hasNewDistraction = stats.distractionCount > cur.distractionCount;
             if (stats.coopUnlockRequested) {
+              setActive((prev) =>
+                prev && prev.sessionId === cur.sessionId
+                  ? {
+                      ...prev,
+                      lastLeftAppAt: null,
+                      distractionCount: Math.max(prev.distractionCount, stats.distractionCount),
+                      distractionTotalMs: Math.max(prev.distractionTotalMs, stats.distractionTotalMs),
+                    }
+                  : prev,
+              );
               setActiveTab('focus');
               setCoopUnlockTriggerSeq((n) => n + 1);
               toast('共学双人联锁中，请选择 1 位队友并输入双方密码解锁', 'info');
@@ -286,7 +309,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
               toast('已通过数字密码提前解除锁机，请选择结束原因', 'info');
               return;
             }
-            if (stats.distractionCount > cur.distractionCount) {
+            if (hasNewDistraction) {
               toast(`刚才离开专注已触发预警（累计 ${stats.distractionCount} 次分心）`, 'warning');
               setActive((prev) =>
                 prev && prev.sessionId === cur.sessionId
@@ -328,29 +351,34 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    const onDomVis = () => handleVisibility(!document.hidden);
-    document.addEventListener('visibilitychange', onDomVis);
-
-    let capHandle: { remove: () => Promise<void> } | null = null;
-    if (Capacitor.isNativePlatform()) {
-      void CapApp.addListener('appStateChange', ({ isActive }) => {
-        handleVisibility(isActive);
-      }).then((h) => {
-        capHandle = h;
-      });
-    }
+    const unsub = subscribeAppActive(
+      () => handleVisibility(true),
+      () => handleVisibility(false),
+    );
 
     return () => {
-      document.removeEventListener('visibilitychange', onDomVis);
-      void capHandle?.remove();
+      unsub();
       if (webLeaveTimerRef.current !== null) {
         window.clearTimeout(webLeaveTimerRef.current);
       }
     };
-  }, [handleSessionCompleted, settings.soundEnabled, settings.vibrateEnabled, toast]);
+  }, [handleSessionCompleted, setActiveTab, settings.soundEnabled, settings.vibrateEnabled, toast]);
 
   const startFocus = useCallback(
-    (opts: StartFocusOptions) => {
+    (opts: StartFocusOptions): boolean => {
+      const existing = activeRef.current;
+      if (existing) {
+        if (existing.forceLock && existing.phase === 'focus') {
+          toast('强制锁机专注进行中，请先完成或解锁当前会话', 'warning');
+          setActiveTab('focus');
+          return false;
+        }
+        if (existing.phase === 'focus') {
+          toast('当前已有进行中的专注，请先暂停或结算', 'info');
+          setActiveTab('focus');
+          return false;
+        }
+      }
       const now = Date.now();
       completedGuardRef.current = null;
       const requestedForceLock = opts.forceLock ?? Boolean(settings.forceLockDefault);
@@ -411,6 +439,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         );
       }
       triggerHaptic(settings.vibrateEnabled, 35);
+      return true;
     },
     [
       settings.strictModeDefault,
@@ -557,33 +586,47 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     [saveSession, toast],
   );
 
-  const dismissFinishDraft = useCallback(async () => {
-    const draft = pendingFinishDraft;
-    setPendingFinishDraft(null);
-    if (!draft) return;
-    await saveSession(buildFocusSessionRecord(draft));
-    toast('专注记录已自动保存', 'success');
-  }, [pendingFinishDraft, saveSession, toast]);
+  const dismissFinishDraft = useCallback(
+    async (orphanImageId?: string) => {
+      const draft = pendingFinishDraft;
+      setPendingFinishDraft(null);
+      if (orphanImageId) {
+        await deleteProofImage(orphanImageId).catch(() => {});
+      }
+      if (!draft) return;
+      await saveSession(buildFocusSessionRecord(draft));
+      toast('专注记录已自动保存', 'success');
+    },
+    [pendingFinishDraft, saveSession, toast],
+  );
 
   const commitFinishDraft = useCallback(
     async (payload: { reflection: string; proofImageId?: string; markTaskCompleted: boolean }) => {
       const draft = pendingFinishDraft;
-      if (!draft) return;
-      await saveSession(
-        buildFocusSessionRecord({
-          ...draft,
-          reflection: payload.reflection,
-          proofImageId: payload.proofImageId,
-        }),
-      );
-      if (payload.markTaskCompleted && draft.taskId) {
-        const target = tasks.find((t) => t.id === draft.taskId);
-        if (target && !target.completed) {
-          await toggleTaskComplete(draft.taskId);
-        }
-      }
+      if (!draft || committingRef.current) return;
+      committingRef.current = true;
       setPendingFinishDraft(null);
-      toast('太棒了！本次专注已留痕保存', 'success');
+      try {
+        await saveSession(
+          buildFocusSessionRecord({
+            ...draft,
+            reflection: payload.reflection,
+            proofImageId: payload.proofImageId,
+          }),
+        );
+        if (payload.markTaskCompleted && draft.taskId) {
+          const target = tasks.find((t) => t.id === draft.taskId);
+          if (target && !target.completed) {
+            await toggleTaskComplete(draft.taskId);
+          }
+        }
+        toast('太棒了！本次专注已留痕保存', 'success');
+      } catch (err) {
+        setPendingFinishDraft(draft);
+        toast(err instanceof Error ? err.message : '保存失败，请重试', 'warning');
+      } finally {
+        committingRef.current = false;
+      }
     },
     [pendingFinishDraft, saveSession, tasks, toggleTaskComplete, toast],
   );
@@ -650,6 +693,17 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
 
   const clearCoopUnlockTrigger = useCallback(() => setCoopUnlockTriggerSeq(0), []);
 
+  const requestGuardedAction = useCallback(
+    (action: 'pause' | 'finish' | 'abandon') => {
+      guardSeqRef.current += 1;
+      setGuardedActionRequest({ action, seq: guardSeqRef.current });
+      setActiveTab('focus');
+    },
+    [setActiveTab],
+  );
+
+  const clearGuardedActionRequest = useCallback(() => setGuardedActionRequest(null), []);
+
   const setActiveCoopLockRequired = useCallback((required: boolean) => {
     setActive((prev) => {
       if (!prev || Boolean(prev.coopLockRequired) === required) return prev;
@@ -658,31 +712,84 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  // 队友批准 abandon 后立即停用原生守护并解除锁定，防止用户在放弃原因弹窗误点取消造成审批白费
+  const unlockActiveByApproval = useCallback(() => {
+    void stopNativeFocusGuard();
+    const now = Date.now();
+    setActive((prev) => {
+      if (!prev) return null;
+      const extra =
+        prev.isRunning && prev.segmentStartedAt ? Math.max(0, now - prev.segmentStartedAt) : 0;
+      return {
+        ...prev,
+        isRunning: false,
+        accumulatedMs: prev.accumulatedMs + extra,
+        segmentStartedAt: null,
+        pauseStartedAt: prev.isRunning ? now : prev.pauseStartedAt,
+        lastLeftAppAt: null,
+        forceLock: false,
+        coopLockRequired: false,
+      };
+    });
+  }, []);
+
+  const openAbandonModal = useCallback(() => setAbandonModalOpen(true), []);
+  const closeAbandonModal = useCallback(() => setAbandonModalOpen(false), []);
+
+  const value = useMemo<FocusContextValue>(
+    () => ({
+      active,
+      pendingFinishDraft,
+      pendingMicro5,
+      abandonModalOpen,
+      coopUnlockTriggerSeq,
+      guardedActionRequest,
+      requestGuardedAction,
+      clearGuardedActionRequest,
+      clearCoopUnlockTrigger,
+      setActiveCoopLockRequired,
+      unlockActiveByApproval,
+      openAbandonModal,
+      closeAbandonModal,
+      startFocus,
+      togglePause,
+      finishNow,
+      confirmAbandon,
+      dismissFinishDraft,
+      commitFinishDraft,
+      upgradeMicro5ToFormal,
+      settleMicro5Only,
+      startBreakAfterSession,
+    }),
+    [
+      active,
+      pendingFinishDraft,
+      pendingMicro5,
+      abandonModalOpen,
+      coopUnlockTriggerSeq,
+      guardedActionRequest,
+      requestGuardedAction,
+      clearGuardedActionRequest,
+      clearCoopUnlockTrigger,
+      setActiveCoopLockRequired,
+      unlockActiveByApproval,
+      openAbandonModal,
+      closeAbandonModal,
+      startFocus,
+      togglePause,
+      finishNow,
+      confirmAbandon,
+      dismissFinishDraft,
+      commitFinishDraft,
+      upgradeMicro5ToFormal,
+      settleMicro5Only,
+      startBreakAfterSession,
+    ],
+  );
+
   return (
-    <FocusContext.Provider
-      value={{
-        active,
-        nowMs,
-        pendingFinishDraft,
-        pendingMicro5,
-        abandonModalOpen,
-        coopUnlockTriggerSeq,
-        clearCoopUnlockTrigger,
-        setActiveCoopLockRequired,
-        openAbandonModal: () => setAbandonModalOpen(true),
-        closeAbandonModal: () => setAbandonModalOpen(false),
-        startFocus,
-        togglePause,
-        finishNow,
-        confirmAbandon,
-        dismissFinishDraft,
-        commitFinishDraft,
-        upgradeMicro5ToFormal,
-        settleMicro5Only,
-        startBreakAfterSession,
-      }}
-    >
-      {children}
+    <FocusContext.Provider value={value}>
+      <FocusClockContext.Provider value={nowMs}>{children}</FocusClockContext.Provider>
     </FocusContext.Provider>
   );
 }
@@ -691,4 +798,9 @@ export function useFocus(): FocusContextValue {
   const ctx = useContext(FocusContext);
   if (!ctx) throw new Error('useFocus 必须在 FocusProvider 内使用');
   return ctx;
+}
+
+/** 仅订阅高频计时时钟（500ms），避免无关页面 2Hz 重渲染 */
+export function useFocusClock(): number {
+  return useContext(FocusClockContext);
 }

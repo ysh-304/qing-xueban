@@ -21,6 +21,7 @@ public class TodoListWidgetProvider extends AppWidgetProvider {
     public static final String ACTION_MANUAL_REFRESH = "com.qingxueban.app.widget.ACTION_MANUAL_REFRESH";
     public static final String EXTRA_TASK_ID = "qxb_task_id";
     public static final String EXTRA_LAUNCH_ACTION = "qxb_action";
+    public static final String EXTRA_WIDGET_TOKEN = "qxb_widget_token";
 
     private static int immutableFlags() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -50,18 +51,27 @@ public class TodoListWidgetProvider extends AppWidgetProvider {
         super.onReceive(context, intent);
         String action = intent != null ? intent.getAction() : null;
         if (ACTION_TOGGLE_TASK.equals(action)) {
+            if (!WidgetStorage.isValidAuthToken(context, intent.getStringExtra(EXTRA_WIDGET_TOKEN))) {
+                return;
+            }
             String taskId = intent.getStringExtra(EXTRA_TASK_ID);
             if (taskId != null && !taskId.isEmpty()) {
                 WidgetStorage.toggleTaskAndEnqueue(context, taskId);
                 WidgetStorage.refreshAllWidgets(context);
             }
         } else if (ACTION_MANUAL_REFRESH.equals(action)) {
+            if (!WidgetStorage.isValidAuthToken(context, intent.getStringExtra(EXTRA_WIDGET_TOKEN))) {
+                return;
+            }
             WidgetStorage.refreshAllWidgets(context);
         }
     }
 
     @Override
     public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
+        if (appWidgetIds != null && appWidgetIds.length > 0) {
+            appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_task_list);
+        }
         for (int widgetId : appWidgetIds) {
             updateWidget(context, appWidgetManager, widgetId);
         }
@@ -118,8 +128,10 @@ public class TodoListWidgetProvider extends AppWidgetProvider {
         views.setOnClickPendingIntent(R.id.widget_btn_micro5, buildActivityIntent(ctx, 1002, "micro5"));
         views.setOnClickPendingIntent(R.id.widget_btn_add, buildActivityIntent(ctx, 1003, "new_task"));
 
+        String authToken = WidgetStorage.getOrCreateAuthToken(ctx);
         Intent refreshIntent = new Intent(ctx, TodoListWidgetProvider.class);
         refreshIntent.setAction(ACTION_MANUAL_REFRESH);
+        refreshIntent.putExtra(EXTRA_WIDGET_TOKEN, authToken);
         views.setOnClickPendingIntent(
             R.id.widget_btn_refresh,
             PendingIntent.getBroadcast(ctx, 1004, refreshIntent, immutableFlags())
@@ -132,11 +144,12 @@ public class TodoListWidgetProvider extends AppWidgetProvider {
         views.setRemoteAdapter(R.id.widget_task_list, svcIntent);
         views.setEmptyView(R.id.widget_task_list, R.id.widget_todo_empty);
 
-        // 绑定列表点击模板：点击待办行直接原地打勾完成
+        // 绑定列表点击模板：点击待办行直接原地打勾完成（按 widgetId 隔离 requestCode）
         Intent toggleTemplate = new Intent(ctx, TodoListWidgetProvider.class);
         toggleTemplate.setAction(ACTION_TOGGLE_TASK);
         toggleTemplate.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId);
-        PendingIntent togglePi = PendingIntent.getBroadcast(ctx, 1005, toggleTemplate, mutableFlags());
+        toggleTemplate.putExtra(EXTRA_WIDGET_TOKEN, authToken);
+        PendingIntent togglePi = PendingIntent.getBroadcast(ctx, 1005 + widgetId, toggleTemplate, mutableFlags());
         views.setPendingIntentTemplate(R.id.widget_task_list, togglePi);
 
         manager.updateAppWidget(widgetId, views);

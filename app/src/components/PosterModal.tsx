@@ -45,7 +45,7 @@ export function PosterModal({ open, onClose }: PosterModalProps) {
           effectiveSec: totalEffectiveSec,
           distractionTotalSec,
           distractionCount,
-          dailyGoalMin: settings.dailyGoalMin,
+          dailyGoalMin: scope === 'week' ? settings.dailyGoalMin * 7 : settings.dailyGoalMin,
           completedTasks,
           totalTasks: scopedTasks.length,
         });

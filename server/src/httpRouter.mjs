@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   ApiError,
   MAX_BODY_BYTES,
@@ -11,44 +12,88 @@ import {
 function applyCors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Access-Key');
   res.setHeader('Access-Control-Max-Age', '86400');
   res.setHeader('Cache-Control', 'no-store');
 }
 
 function sendJson(res, status, data) {
+  if (res.writableEnded) return;
   applyCors(res);
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(data));
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
+    let overflow = false;
+
     req.on('data', (chunk) => {
+      if (overflow) return;
       total += chunk.length;
       if (total > MAX_BODY_BYTES) {
-        reject(new ApiError(413, '请求体超出限制（最大 256KB）'));
-        req.destroy();
+        overflow = true;
+        chunks.length = 0;
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (overflow) {
+        reject(new ApiError(413, '请求体超出限制（最大 256KB）'));
+        return;
+      }
       const raw = Buffer.concat(chunks).toString('utf8').trim();
       if (!raw) {
         resolve({});
         return;
       }
+      let parsed;
       try {
-        resolve(JSON.parse(raw));
+        parsed = JSON.parse(raw);
       } catch {
         reject(new ApiError(400, 'JSON 格式无效'));
+        return;
       }
+      if (!isPlainObject(parsed)) {
+        reject(new ApiError(400, '请求体必须为 JSON 对象'));
+        return;
+      }
+      resolve(parsed);
     });
     req.on('error', () => reject(new ApiError(400, '读取请求失败')));
   });
+}
+
+function decodePathParam(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new ApiError(400, '请求路径参数编码无效');
+  }
+}
+
+function safeEqualString(a, b) {
+  const bufA = Buffer.from(String(a), 'utf8');
+  const bufB = Buffer.from(String(b), 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function verifyAccessKeyIfNeeded(accessKey, req, body) {
+  if (!accessKey) return;
+  const headerKey = typeof req.headers['x-access-key'] === 'string' ? req.headers['x-access-key'].trim() : '';
+  const bodyKey = body && typeof body.accessKey === 'string' ? body.accessKey.trim() : '';
+  const candidate = headerKey || bodyKey;
+  if (!candidate || !safeEqualString(candidate, accessKey)) {
+    throw new ApiError(403, '服务器接入暗号无效或缺失');
+  }
 }
 
 function requireUser(req, db) {
@@ -60,7 +105,10 @@ function requireUser(req, db) {
 }
 
 /** 创建轻学伴多人共学 REST 路由处理器 */
-export function createHttpHandler(db, hub) {
+export function createHttpHandler(db, hub, options = {}) {
+  const accessKey = typeof options.accessKey === 'string' ? options.accessKey.trim() : '';
+  const rateLimiter = options.rateLimiter || null;
+
   return async (req, res) => {
     applyCors(res);
     if (req.method === 'OPTIONS') {
@@ -91,8 +139,14 @@ export function createHttpHandler(db, hub) {
         return;
       }
 
+      if (rateLimiter) {
+        rateLimiter.consume(req, 'general');
+      }
+
       if (method === 'POST' && pathname === '/api/auth/register') {
+        if (rateLimiter) rateLimiter.consume(req, 'register');
         const body = await readJsonBody(req);
+        verifyAccessKeyIfNeeded(accessKey, req, body);
         const created = db.createUser({
           nickname: body.nickname,
           avatarColor: body.avatarColor,
@@ -124,8 +178,10 @@ export function createHttpHandler(db, hub) {
       }
 
       if (method === 'POST' && pathname === '/api/rooms') {
+        if (rateLimiter) rateLimiter.consume(req, 'roomWrite');
         const user = requireUser(req, db);
         const body = await readJsonBody(req);
+        verifyAccessKeyIfNeeded(accessKey, req, body);
         const code = db.createRoom(user.id, {
           name: body.name,
           maxMembers: body.maxMembers,
@@ -138,8 +194,10 @@ export function createHttpHandler(db, hub) {
       }
 
       if (method === 'POST' && pathname === '/api/rooms/join') {
+        if (rateLimiter) rateLimiter.consume(req, 'roomWrite');
         const user = requireUser(req, db);
         const body = await readJsonBody(req);
+        verifyAccessKeyIfNeeded(accessKey, req, body);
         const code = db.joinRoom(user.id, body.code);
         const snapshot = db.getRoomSnapshot(code, hub.getOnlineUserIds());
         hub.broadcastToRoom(code, { type: 'room_snapshot', snapshot });
@@ -162,7 +220,8 @@ export function createHttpHandler(db, hub) {
       if (roomMatch && method === 'PATCH') {
         const user = requireUser(req, db);
         const body = await readJsonBody(req);
-        const code = db.updateRoomSettings(user.id, roomMatch[1], {
+        verifyAccessKeyIfNeeded(accessKey, req, body);
+        const code = db.updateRoomSettings(user.id, decodePathParam(roomMatch[1]), {
           name: body.name,
           maxMembers: body.maxMembers,
           weeklyGoalMin: body.weeklyGoalMin,
@@ -176,7 +235,7 @@ export function createHttpHandler(db, hub) {
       const leaveMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/leave$/);
       if (leaveMatch && method === 'POST') {
         const user = requireUser(req, db);
-        const code = normalizeRoomCode(leaveMatch[1]);
+        const code = normalizeRoomCode(decodePathParam(leaveMatch[1]));
         const result = db.leaveRoom(user.id, code);
         for (const reqItem of result.cancelledRequests || []) {
           hub.sendToUser(reqItem.requesterId, { type: 'unlock_resolved', request: reqItem });
@@ -195,7 +254,11 @@ export function createHttpHandler(db, hub) {
       if (kickMatch && method === 'POST') {
         const user = requireUser(req, db);
         const body = await readJsonBody(req);
-        const { code, kickedUserId, cancelledRequests } = db.kickMember(user.id, kickMatch[1], body.userId);
+        const { code, kickedUserId, cancelledRequests } = db.kickMember(
+          user.id,
+          decodePathParam(kickMatch[1]),
+          body.userId,
+        );
         for (const reqItem of cancelledRequests || []) {
           hub.sendToUser(reqItem.requesterId, { type: 'unlock_resolved', request: reqItem });
           hub.sendToUser(reqItem.targetUserId, { type: 'unlock_resolved', request: reqItem });
@@ -209,7 +272,7 @@ export function createHttpHandler(db, hub) {
       const unlockListMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/unlock-requests$/);
       if (unlockListMatch && method === 'GET') {
         const user = requireUser(req, db);
-        const code = normalizeRoomCode(unlockListMatch[1]);
+        const code = normalizeRoomCode(decodePathParam(unlockListMatch[1]));
         const unlockRequests = db.getUserUnlockRequests(user.id, code);
         sendJson(res, 200, { unlockRequests });
         return;
@@ -220,7 +283,7 @@ export function createHttpHandler(db, hub) {
         const payload = validateUnlockRequestPayload(body);
         const { request, cancelledRequests } = db.createUnlockRequest(
           user.id,
-          unlockListMatch[1],
+          decodePathParam(unlockListMatch[1]),
           payload,
         );
         // 严禁群发：仅定向推送给申请人与指定受邀队友（以及被替换取消的旧受邀队友）
@@ -238,12 +301,14 @@ export function createHttpHandler(db, hub) {
       if (unlockRespondMatch && method === 'POST') {
         const user = requireUser(req, db);
         const body = await readJsonBody(req);
-        const decision = body.decision === 'approve' ? 'approve' : 'reject';
+        if (body.decision !== 'approve' && body.decision !== 'reject') {
+          throw new ApiError(400, '无效的审批决定，应为 approve 或 reject');
+        }
         const request = db.respondUnlockRequest(
           user.id,
-          unlockRespondMatch[1],
-          unlockRespondMatch[2],
-          decision,
+          decodePathParam(unlockRespondMatch[1]),
+          decodePathParam(unlockRespondMatch[2]),
+          body.decision,
         );
         hub.sendToUser(request.requesterId, { type: 'unlock_resolved', request });
         hub.sendToUser(request.targetUserId, { type: 'unlock_resolved', request });
@@ -256,8 +321,8 @@ export function createHttpHandler(db, hub) {
         const user = requireUser(req, db);
         const request = db.cancelUnlockRequest(
           user.id,
-          unlockCancelMatch[1],
-          unlockCancelMatch[2],
+          decodePathParam(unlockCancelMatch[1]),
+          decodePathParam(unlockCancelMatch[2]),
         );
         hub.sendToUser(request.requesterId, { type: 'unlock_resolved', request });
         hub.sendToUser(request.targetUserId, { type: 'unlock_resolved', request });
@@ -269,7 +334,7 @@ export function createHttpHandler(db, hub) {
       if (interactMatch && method === 'POST') {
         const user = requireUser(req, db);
         const body = await readJsonBody(req);
-        const interaction = db.createInteraction(user.id, interactMatch[1], {
+        const interaction = db.createInteraction(user.id, decodePathParam(interactMatch[1]), {
           toUserId: body.toUserId,
           kind: body.kind,
           message: body.message,
@@ -286,7 +351,7 @@ export function createHttpHandler(db, hub) {
         const user = requireUser(req, db);
         const body = await readJsonBody(req);
         const valid = validateTemplatePayload(body);
-        const template = db.shareTemplate(user.id, tplMatch[1], valid);
+        const template = db.shareTemplate(user.id, decodePathParam(tplMatch[1]), valid);
         hub.broadcastRoomSnapshot(template.roomCode);
         sendJson(res, 201, { template });
         return;
@@ -295,8 +360,8 @@ export function createHttpHandler(db, hub) {
       const tplDelMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/templates\/([^/]+)$/);
       if (tplDelMatch && method === 'DELETE') {
         const user = requireUser(req, db);
-        const code = normalizeRoomCode(tplDelMatch[1]);
-        db.deleteTemplate(user.id, code, tplDelMatch[2]);
+        const code = normalizeRoomCode(decodePathParam(tplDelMatch[1]));
+        db.deleteTemplate(user.id, code, decodePathParam(tplDelMatch[2]));
         hub.broadcastRoomSnapshot(code);
         sendJson(res, 200, { ok: true });
         return;

@@ -11,6 +11,7 @@ import android.media.AudioManager;
 import android.os.Build;
 import android.os.PowerManager;
 import android.os.Process;
+import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
@@ -26,6 +27,8 @@ import java.util.Locale;
 /** 集中封装权限检查、亮屏/通话检测、震动与白名单前台应用精准识别 */
 public final class FocusGuardSystemHelper {
     private static final long PAUSE_CONFIRM_MS = 800L;
+    private static final long FALLBACK_QUERY_INTERVAL_MS = 2_000L;
+    private static volatile long sLastUsageStatsFallbackElapsedMs = 0L;
 
     public static final class ForegroundAppState {
         public static final ForegroundAppState EMPTY = new ForegroundAppState("", "", false, 0L, 0L, 0L);
@@ -150,9 +153,8 @@ public final class FocusGuardSystemHelper {
             AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return false;
             int mode = am.getMode();
-            return mode == AudioManager.MODE_RINGTONE
-                || mode == AudioManager.MODE_IN_CALL
-                || mode == AudioManager.MODE_IN_COMMUNICATION;
+            // 仅豁免真实电话振铃与通话，防止微信语音/开麦游戏永久绕过锁机
+            return mode == AudioManager.MODE_RINGTONE || mode == AudioManager.MODE_IN_CALL;
         } catch (Exception ignored) {
             return false;
         }
@@ -242,10 +244,14 @@ public final class FocusGuardSystemHelper {
                 if (activePausedAtMs > 0L && nowWallMs - activePausedAtMs >= PAUSE_CONFIRM_MS) {
                     return new ForegroundAppState("", "", true, activePausedAtMs, 0L, nowWallMs);
                 }
-                UsageHit fallbackHit = detectByUsageStatsFallback(usm, selfPkg, queryStart, nowWallMs);
-                if (!fallbackHit.pkg.isEmpty()
-                    && (!fallback.confirmedBySystem || !fallbackHit.pkg.equals(fallback.packageName))) {
-                    return new ForegroundAppState(fallbackHit.pkg, "", true, fallbackHit.timeMs, 0L, nowWallMs);
+                long nowElapsed = SystemClock.elapsedRealtime();
+                if (nowElapsed - sLastUsageStatsFallbackElapsedMs >= FALLBACK_QUERY_INTERVAL_MS) {
+                    sLastUsageStatsFallbackElapsedMs = nowElapsed;
+                    UsageHit fallbackHit = detectByUsageStatsFallback(usm, selfPkg, queryStart, nowWallMs);
+                    if (!fallbackHit.pkg.isEmpty()
+                        && (!fallback.confirmedBySystem || !fallbackHit.pkg.equals(fallback.packageName))) {
+                        return new ForegroundAppState(fallbackHit.pkg, "", true, fallbackHit.timeMs, 0L, nowWallMs);
+                    }
                 }
                 return new ForegroundAppState(
                     fallback.packageName,

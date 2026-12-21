@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { useAppData } from '../context/AppDataContext';
 import { DEFAULT_LOCK_MOTTO } from '../db/defaults';
+import { subscribeAppActive } from '../utils/appLifecycle';
 import {
   checkFocusGuardPermissions,
   launchNativeApp,
@@ -44,15 +44,9 @@ export function useFocusGuardControls() {
   useEffect(() => {
     void refreshPermissions();
     if (!Capacitor.isNativePlatform()) return;
-    let handle: { remove: () => Promise<void> } | null = null;
-    void CapApp.addListener('appStateChange', ({ isActive }) => {
-      if (isActive) void refreshPermissions();
-    }).then((h) => {
-      handle = h;
+    return subscribeAppActive(() => {
+      void refreshPermissions();
     });
-    return () => {
-      void handle?.remove();
-    };
   }, [refreshPermissions]);
 
   const requestNotification = useCallback(async () => {

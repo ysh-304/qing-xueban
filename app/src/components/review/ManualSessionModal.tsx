@@ -56,8 +56,10 @@ export function ManualSessionModal({
     }
     const safeMin = Math.min(480, Math.max(5, Math.round(Number(durationMin) || 25)));
     const [y, m, d] = dateKey.split('-').map(Number);
-    const [hh, mm] = endTimeStr.split(':').map(Number);
-    const endedAt = new Date(y, (m || 1) - 1, d || 1, hh || 21, mm || 0).getTime();
+    const [rawH, rawM] = endTimeStr.split(':').map(Number);
+    const hh = Number.isFinite(rawH) ? rawH : 21;
+    const mm = Number.isFinite(rawM) ? rawM : 0;
+    const endedAt = new Date(y, (m || 1) - 1, d || 1, hh, mm).getTime();
     const startedAt = endedAt - safeMin * 60 * 1000;
 
     await onSave(

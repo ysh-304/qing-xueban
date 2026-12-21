@@ -251,9 +251,12 @@ export function computeRecommendedBreakMin(args: {
   return shortMin;
 }
 
-/** CSV 字段转义 */
+/** CSV 字段转义（含防 Excel/WPS 公式注入处理） */
 export function escapeCsvCell(value: string | number | undefined | null): string {
-  const str = value === undefined || value === null ? '' : String(value);
+  let str = value === undefined || value === null ? '' : String(value);
+  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }

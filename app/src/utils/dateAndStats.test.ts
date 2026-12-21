@@ -154,8 +154,13 @@ describe('calculateStreaks 连续火苗与保护卡衔接', () => {
 });
 
 describe('CSV 导出与 UTF-8 BOM', () => {
-  it('正确转义双引号、逗号与换行', () => {
+  it('正确转义双引号、逗号与换行，并防止公式注入', () => {
     expect(escapeCsvCell('高数, "极限"')).toBe('"高数, ""极限"""');
+    expect(escapeCsvCell('=SUM(A1:A2)')).toBe("'=SUM(A1:A2)");
+    expect(escapeCsvCell('+cmd|calc')).toBe("'+cmd|calc");
+    expect(escapeCsvCell('-1+1')).toBe("'-1+1");
+    expect(escapeCsvCell('@evil')).toBe("'@evil");
+    expect(escapeCsvCell('\tprefixed')).toBe("'\tprefixed");
   });
 
   it('生成的 CSV 以 UTF-8 BOM 开头且包含中文表头与记录', () => {
@@ -260,11 +265,14 @@ describe('强制专注纯数字密码锁校验', () => {
     expect(validateCustomPin('1234567').ok).toBe(false);
   });
 
-  it('生成 6 位纯数字随机口令并精确比对', () => {
+  it('生成 6 位纯数字随机口令并精确比对，且拒收空预期密码', () => {
     const pin = generateRandomPin(6);
     expect(pin).toMatch(/^\d{6}$/);
     expect(verifyLockPin(pin, pin)).toBe(true);
     expect(verifyLockPin('000000', pin === '000000' ? '111111' : pin)).toBe(false);
+    expect(verifyLockPin('', '')).toBe(false);
+    expect(verifyLockPin('1234', '')).toBe(false);
+    expect(verifyLockPin('   ', '   ')).toBe(false);
   });
 });
 
@@ -420,12 +428,14 @@ describe('v1.8.0 单人自律增强纯函数', () => {
     expect(updates[0].updatedAt).toBe(9999);
   });
 
-  it('buildDailyHabitTasksForDate 按最新模板补齐今日缺失的每日习惯任务', () => {
+  it('buildDailyHabitTasksForDate 按最新记录判断，习惯关闭后不会死灰复燃', () => {
     const tasks: StudyTask[] = [
       { id: 'h1', title: '晨读英语', subjectId: 'eng', dateKey: '2026-12-18', estimatedMinutes: 20, priority: 'medium', completed: true, repeatDaily: true, sortOrder: 1, createdAt: 1, updatedAt: 10 },
       { id: 'h2', title: '晨读英语', subjectId: 'eng', dateKey: '2026-12-19', estimatedMinutes: 30, priority: 'high', completed: false, repeatDaily: true, sortOrder: 2, createdAt: 2, updatedAt: 20 },
       { id: 'h3', title: '刷算法题', subjectId: 'cs', dateKey: '2026-12-19', estimatedMinutes: 45, priority: 'medium', completed: true, repeatDaily: true, sortOrder: 3, createdAt: 3, updatedAt: 30 },
       { id: 'h4', title: '刷算法题', subjectId: 'cs', dateKey: '2026-12-20', estimatedMinutes: 45, priority: 'medium', completed: false, repeatDaily: true, sortOrder: 4, createdAt: 4, updatedAt: 40 },
+      { id: 'h5', title: '旧习惯', subjectId: 'other', dateKey: '2026-12-17', estimatedMinutes: 15, priority: 'low', completed: true, repeatDaily: true, sortOrder: 5, createdAt: 5, updatedAt: 50 },
+      { id: 'h6', title: '旧习惯', subjectId: 'other', dateKey: '2026-12-19', estimatedMinutes: 15, priority: 'low', completed: true, repeatDaily: false, sortOrder: 6, createdAt: 6, updatedAt: 60 },
     ];
     const generated = buildDailyHabitTasksForDate(tasks, '2026-12-20', 5000);
     expect(generated).toHaveLength(1);

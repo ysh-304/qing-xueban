@@ -3,11 +3,16 @@ services:
     build: .
     container_name: qingxueban-server
     restart: unless-stopped
+    # 默认仅监听本机回环供 Nginx 反代；若无反代需公网直连，请改为 "3780:3780"
     ports:
-      - "3780:3780"
+      - "127.0.0.1:3780:3780"
     environment:
       PORT: "3780"
       HOST: "0.0.0.0"
       DB_PATH: "/app/data/qingxueban.db"
+      TZ: "Asia/Shanghai"
+      TZ_OFFSET_MINUTES: "480"
+      # ACCESS_KEY: "" # 可选：填入接入暗号后仅持暗号客户端可注册与建/入房
+      # TRUST_PROXY: "1" # 走 Nginx 反代时开启以按真实 IP 限流
     volumes:
       - ./data:/app/data

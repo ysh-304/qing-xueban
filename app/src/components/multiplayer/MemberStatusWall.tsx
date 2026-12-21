@@ -10,9 +10,14 @@ const NUDGE_PRESETS = [
   '今日目标还没满，冲一轮吧',
 ];
 
-function formatLiveDuration(startedAt: number | null, nowMs: number): string {
+function formatLiveDuration(
+  startedAt: number | null,
+  targetDurationSec: number,
+  nowMs: number,
+): string {
   if (!startedAt) return '00:00';
-  const sec = Math.max(0, Math.floor((nowMs - startedAt) / 1000));
+  const rawSec = Math.max(0, Math.floor((nowMs - startedAt) / 1000));
+  const sec = targetDurationSec > 0 ? Math.min(rawSec, targetDurationSec) : rawSec;
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
   const s = sec % 60;
@@ -67,9 +72,13 @@ export function MemberStatusWall({
         {members.map((m) => {
           const isMe = m.userId === currentUserId;
           const p = m.presence;
+          const isBgFocusKeepAlive =
+            !m.online && p.status === 'focusing' && (p.forceLock || p.strictMode);
           const statusMeta =
             p.status === 'focusing'
-              ? { label: '专注中', cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300' }
+              ? isBgFocusKeepAlive
+                ? { label: '锁屏专注中（保活）', cls: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300' }
+                : { label: '专注中', cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300' }
               : p.status === 'break'
                 ? { label: '休息中', cls: 'bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300' }
                 : p.status === 'paused'
@@ -91,7 +100,11 @@ export function MemberStatusWall({
                     </div>
                     <span
                       className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full ring-2 ring-white dark:ring-slate-900 ${
-                        m.online ? 'bg-emerald-500' : 'bg-slate-400'
+                        m.online
+                          ? 'bg-emerald-500'
+                          : isBgFocusKeepAlive
+                            ? 'bg-indigo-500'
+                            : 'bg-slate-400'
                       }`}
                     />
                   </div>
@@ -121,9 +134,17 @@ export function MemberStatusWall({
 
                 {p.status !== 'idle' && (
                   <div className="shrink-0 text-right">
-                    <div className="font-mono text-sm font-bold tabular-nums text-blue-700 dark:text-sky-400">
-                      {formatLiveDuration(p.startedAt, nowMs)}
-                    </div>
+                    {p.status === 'paused' ? (
+                      <div className="text-xs font-semibold text-amber-600 dark:text-amber-400">
+                        已暂停
+                      </div>
+                    ) : !m.online && !isBgFocusKeepAlive ? (
+                      <div className="text-xs font-medium text-slate-400">已离线</div>
+                    ) : (
+                      <div className="font-mono text-sm font-bold tabular-nums text-blue-700 dark:text-sky-400">
+                        {formatLiveDuration(p.startedAt, p.targetDurationSec, nowMs)}
+                      </div>
+                    )}
                     {p.targetDurationSec > 0 && (
                       <div className="text-[10px] text-slate-400 tabular-nums">
                         目标 {Math.round(p.targetDurationSec / 60)} 分

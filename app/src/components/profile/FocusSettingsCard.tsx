@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Grid2x2Check, LockKeyhole, Quote } from 'lucide-react';
 import type { AllowedAppItem, AppSettings } from '../../types/models';
@@ -25,6 +26,16 @@ interface FocusSettingsCardProps {
 
 export function FocusSettingsCard(props: FocusSettingsCardProps) {
   const { settings, strictMode, forceLock, lockMotto, allowedApps, perms } = props;
+  const [pomodoroDraft, setPomodoroDraft] = useState(String(settings.pomodoroFocusMin));
+  const [goalDraft, setGoalDraft] = useState(String(settings.dailyGoalMin));
+
+  useEffect(() => {
+    setPomodoroDraft(String(settings.pomodoroFocusMin));
+  }, [settings.pomodoroFocusMin]);
+
+  useEffect(() => {
+    setGoalDraft(String(settings.dailyGoalMin));
+  }, [settings.dailyGoalMin]);
 
   return (
     <section className="space-y-3 rounded-3xl border border-slate-200/80 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -39,12 +50,15 @@ export function FocusSettingsCard(props: FocusSettingsCardProps) {
             type="number"
             min={5}
             max={120}
-            value={settings.pomodoroFocusMin}
-            onChange={(e) =>
-              props.onUpdateSettings({
-                pomodoroFocusMin: Math.min(120, Math.max(5, Number(e.target.value) || 25)),
-              })
-            }
+            value={pomodoroDraft}
+            onChange={(e) => setPomodoroDraft(e.target.value)}
+            onBlur={() => {
+              const clamped = Math.min(120, Math.max(5, Math.round(Number(pomodoroDraft) || 25)));
+              setPomodoroDraft(String(clamped));
+              if (clamped !== settings.pomodoroFocusMin) {
+                props.onUpdateSettings({ pomodoroFocusMin: clamped });
+              }
+            }}
             className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 tabular-nums outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           />
         </label>
@@ -54,12 +68,15 @@ export function FocusSettingsCard(props: FocusSettingsCardProps) {
             type="number"
             min={10}
             max={480}
-            value={settings.dailyGoalMin}
-            onChange={(e) =>
-              props.onUpdateSettings({
-                dailyGoalMin: Math.min(480, Math.max(10, Number(e.target.value) || 30)),
-              })
-            }
+            value={goalDraft}
+            onChange={(e) => setGoalDraft(e.target.value)}
+            onBlur={() => {
+              const clamped = Math.min(480, Math.max(10, Math.round(Number(goalDraft) || 30)));
+              setGoalDraft(String(clamped));
+              if (clamped !== settings.dailyGoalMin) {
+                props.onUpdateSettings({ dailyGoalMin: clamped });
+              }
+            }}
             className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 tabular-nums outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           />
         </label>

@@ -43,7 +43,8 @@ export function buildRolloverUpdates(
 
 /**
  * 扫描历史每日重复习惯任务（repeatDaily），为今日补齐缺失项。
- * 同名任务取最近日期/最新更新时间的一条作为模板；今日已存在同名则跳过。
+ * 先按任务标题找出历史中日期/更新时间最新的一条（无论 repeatDaily 真假），
+ * 仅当最新一条仍为 repeatDaily === true 且今日尚无同名任务时才生成，防止关闭习惯后死灰复燃。
  */
 export function buildDailyHabitTasksForDate(
   tasks: StudyTask[],
@@ -56,7 +57,7 @@ export function buildDailyHabitTasksForDate(
   const latestByTitle = new Map<string, StudyTask>();
 
   for (const t of tasks) {
-    if (!t.repeatDaily || t.dateKey >= todayKey) continue;
+    if (t.dateKey >= todayKey) continue;
     const key = t.title.trim();
     if (!key || todayTitles.has(key)) continue;
     const prev = latestByTitle.get(key);
@@ -72,6 +73,7 @@ export function buildDailyHabitTasksForDate(
   const created: StudyTask[] = [];
   let idx = 0;
   for (const tpl of latestByTitle.values()) {
+    if (!tpl.repeatDaily) continue;
     created.push({
       id: generateId('task'),
       uuid: generateId('uuid'),

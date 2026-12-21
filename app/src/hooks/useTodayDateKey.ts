@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import { App as CapApp } from '@capacitor/app';
-import { Capacitor } from '@capacitor/core';
 import { getLocalDateKey } from '../utils/dateAndStats';
+import { subscribeAppActive } from '../utils/appLifecycle';
 
 /**
  * 响应式维护本地日期键（YYYY-MM-DD），跨零点或切回前台时自动翻日。
@@ -16,24 +15,11 @@ export function useTodayDateKey(): string {
     };
 
     const timerId = window.setInterval(sync, 30_000);
-    const onVis = () => {
-      if (!document.hidden) sync();
-    };
-    document.addEventListener('visibilitychange', onVis);
-
-    let capHandle: { remove: () => Promise<void> } | null = null;
-    if (Capacitor.isNativePlatform()) {
-      void CapApp.addListener('appStateChange', ({ isActive }) => {
-        if (isActive) sync();
-      }).then((h) => {
-        capHandle = h;
-      });
-    }
+    const unsub = subscribeAppActive(sync);
 
     return () => {
       window.clearInterval(timerId);
-      document.removeEventListener('visibilitychange', onVis);
-      void capHandle?.remove();
+      unsub();
     };
   }, []);
 

@@ -1,7 +1,14 @@
 import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import type { BackupPayload, DailySummary, FocusSession, ProofImageRecord, Subject } from '../types/models';
+import type {
+  AppSettings,
+  BackupPayload,
+  DailySummary,
+  FocusSession,
+  ProofImageRecord,
+  Subject,
+} from '../types/models';
 import {
   clearStore,
   getAll,
@@ -14,6 +21,46 @@ import {
 import { blobToDataUrl, dataUrlToBlob } from '../db/imageStore';
 import { createDefaultSettings } from '../db/defaults';
 import { buildSessionsCsv, calculateFocusScore, getLocalDateKey } from './dateAndStats';
+
+/** 导出备份时剥离敏感凭证（共学 Token 与专注锁机密码），避免备份文件明文泄露 */
+export function sanitizeSettingsForBackup(settings: AppSettings): AppSettings {
+  return {
+    ...settings,
+    multiplayerToken: '',
+    focusLockPin: '',
+  };
+}
+
+/** 合并导入设置时保留本机已有的敏感凭证与设备级联机状态，避免被脱敏备份抹除或篡改 */
+export function mergeImportedSettings(
+  existing: AppSettings | undefined,
+  incoming: Partial<AppSettings>,
+  defaults: AppSettings = createDefaultSettings(),
+): AppSettings {
+  const merged: AppSettings = { ...defaults, ...(existing ?? {}), ...incoming, id: 'singleton' };
+  if (existing) {
+    if (!incoming.multiplayerToken && existing.multiplayerToken) {
+      merged.multiplayerToken = existing.multiplayerToken;
+    }
+    if (!incoming.focusLockPin && existing.focusLockPin) {
+      merged.focusLockPin = existing.focusLockPin;
+    }
+    if (!incoming.multiplayerServerUrl && existing.multiplayerServerUrl) {
+      merged.multiplayerServerUrl = existing.multiplayerServerUrl;
+    }
+    if (!incoming.multiplayerRoomCode && existing.multiplayerRoomCode) {
+      merged.multiplayerRoomCode = existing.multiplayerRoomCode;
+    }
+    if (existing.multiplayerEnabled && incoming.multiplayerEnabled === undefined) {
+      merged.multiplayerEnabled = existing.multiplayerEnabled;
+    }
+    // 合并模式不通过脱敏备份意外关闭当前已开启的多人模式
+    if (existing.multiplayerEnabled && !incoming.multiplayerToken) {
+      merged.multiplayerEnabled = true;
+    }
+  }
+  return merged;
+}
 
 function triggerBrowserDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -123,6 +170,7 @@ export async function exportBackupJson(includeImages: boolean): Promise<{
     }
   }
 
+  const rawSettings = (settingsRaw as BackupPayload['data']['settings']) ?? createDefaultSettings();
   const payload: BackupPayload = {
     app: 'qingxueban',
     schemaVersion: 1,
@@ -134,7 +182,7 @@ export async function exportBackupJson(includeImages: boolean): Promise<{
       countdowns: countdowns as BackupPayload['data']['countdowns'],
       templates: templates as BackupPayload['data']['templates'],
       dailySummaries,
-      settings: (settingsRaw as BackupPayload['data']['settings']) ?? createDefaultSettings(),
+      settings: sanitizeSettingsForBackup(rawSettings),
       ...(includeImages ? { images: imagesPayload } : {}),
     },
   };
@@ -180,6 +228,9 @@ export async function importBackupJson(
   const settings = d.settings ?? createDefaultSettings();
   const images = Array.isArray(d.images) ? d.images : [];
 
+  const existingSettings =
+    mode === 'merge' ? await getByKey<AppSettings>(STORES.settings, 'singleton') : undefined;
+
   if (mode === 'overwrite') {
     await Promise.all([
       clearStore(STORES.subjects),
@@ -189,7 +240,7 @@ export async function importBackupJson(
       clearStore(STORES.templates),
       clearStore(STORES.dailySummaries),
       clearStore(STORES.settings),
-      ...(images.length > 0 ? [clearStore(STORES.proofImages)] : []),
+      clearStore(STORES.proofImages),
     ]);
   }
 
@@ -199,7 +250,11 @@ export async function importBackupJson(
   if (countdowns.length > 0) await putMany(STORES.countdowns, countdowns);
   if (templates.length > 0) await putMany(STORES.templates, templates);
   if (dailySummaries.length > 0) await putMany(STORES.dailySummaries, dailySummaries);
-  await putOne(STORES.settings, { ...createDefaultSettings(), ...settings, id: 'singleton' });
+  const nextSettings =
+    mode === 'overwrite'
+      ? { ...createDefaultSettings(), ...settings, id: 'singleton' as const }
+      : mergeImportedSettings(existingSettings, settings);
+  await putOne(STORES.settings, nextSettings);
 
   let restoredImages = 0;
   if (images.length > 0) {

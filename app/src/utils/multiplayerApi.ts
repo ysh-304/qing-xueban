@@ -9,6 +9,7 @@ import type {
   UnlockAction,
   UnlockRequest,
 } from '../types/multiplayer';
+import { shiftDateKey } from './dateAndStats';
 
 /** 判断当前专注是否必须启用双人定向联锁解锁 */
 export function shouldEnforceCoopLock(params: {
@@ -19,7 +20,6 @@ export function shouldEnforceCoopLock(params: {
 }): boolean {
   return Boolean(params.enabled && params.memberCount >= 2 && params.forceLock && params.phase === 'focus');
 }
-import { shiftDateKey } from './dateAndStats';
 
 const REQUEST_TIMEOUT_MS = 8000;
 
@@ -79,15 +79,15 @@ export function toWebSocketUrl(serverUrl: string, token: string): string {
   return `${wsBase}/ws?token=${encodeURIComponent(token)}`;
 }
 
-/** 计算给定 YYYY-MM-DD 对应的 ISO 周键（YYYY-Www） */
+/** 计算给定 YYYY-MM-DD 对应的 ISO 周键（YYYY-Www，基于 Date.UTC 消除夏令时错位） */
 export function getIsoWeekKey(dateKey: string): string {
   const [y, m, d] = dateKey.split('-').map(Number);
-  const dt = new Date(y, (m || 1) - 1, d || 1);
-  const dayNum = dt.getDay() || 7;
-  dt.setDate(dt.getDate() + 4 - dayNum);
-  const yearStart = new Date(dt.getFullYear(), 0, 1);
-  const weekNo = Math.ceil(((dt.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
-  return `${dt.getFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+  const dt = new Date(Date.UTC(y || 1970, (m || 1) - 1, d || 1));
+  const dayNum = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((dt.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
 }
 
 /** 获取指定日期所在自然周（周一至周日）的 7 个日期键 */
@@ -156,17 +156,26 @@ async function requestJson<T>(
     });
     const text = await res.text();
     let data: Record<string, unknown> = {};
+    let parseFailed = false;
     if (text) {
       try {
-        data = JSON.parse(text) as Record<string, unknown>;
+        const parsed = JSON.parse(text) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          data = parsed as Record<string, unknown>;
+        } else {
+          parseFailed = true;
+        }
       } catch {
-        data = {};
+        parseFailed = true;
       }
     }
     if (!res.ok) {
       const msg = typeof data.error === 'string' ? data.error : `请求失败（HTTP ${res.status}）`;
       const retry = typeof data.retryAfterSec === 'number' ? data.retryAfterSec : undefined;
       throw new MultiplayerApiError(msg, res.status, retry);
+    }
+    if (parseFailed) {
+      throw new MultiplayerApiError('服务端返回了非 JSON 内容，请检查网络认证或服务器地址', res.status);
     }
     return data as T;
   } catch (err) {

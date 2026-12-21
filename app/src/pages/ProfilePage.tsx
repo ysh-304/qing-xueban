@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Copy, Flame, LayoutTemplate, Monitor, Moon, Sun, Tag, Trash2 } from 'lucide-react';
 import { useAppData } from '../context/AppDataContext';
+import { useFocus } from '../context/FocusContext';
 import { useMultiplayer } from '../context/MultiplayerContext';
 import { useFocusGuardControls } from '../hooks/useFocusGuardControls';
 import { ModalShell } from '../components/ModalShell';
@@ -53,8 +54,10 @@ export function ProfilePage({
     setActiveTab,
     toast,
   } = useAppData();
+  const { active } = useFocus();
   const mp = useMultiplayer();
   const guard = useFocusGuardControls();
+  const isLockedFocusing = Boolean(active?.forceLock && active.phase === 'focus');
 
   const [subjectModalOpen, setSubjectModalOpen] = useState(false);
   const [pinModalOpen, setPinModalOpen] = useState(false);
@@ -236,7 +239,12 @@ export function ProfilePage({
       <DataBackupCard
         protectCardsRemaining={settings.protectCardsRemaining}
         storageStats={storageStats}
+        importDisabledReason={isLockedFocusing ? '强制锁机专注进行中，暂不允许导入覆盖配置' : undefined}
         onPickedBackupJson={(jsonText) => {
+          if (isLockedFocusing) {
+            toast('强制锁机专注进行中，暂不允许导入备份', 'warning');
+            return;
+          }
           setPendingJson(jsonText);
           setImportModalOpen(true);
         }}

@@ -1,17 +1,27 @@
 import { Pause, Play, ArrowUpRight } from 'lucide-react';
 import { useAppData } from '../context/AppDataContext';
-import { useFocus } from '../context/FocusContext';
+import { useFocus, useFocusClock } from '../context/FocusContext';
 import { computeFocusTiming, formatTimerSeconds } from '../utils/dateAndStats';
 
 export function FloatingFocusPill() {
   const { activeTab, setActiveTab, subjectMap } = useAppData();
-  const { active, nowMs, togglePause } = useFocus();
+  const { active, togglePause, requestGuardedAction } = useFocus();
+  const nowMs = useFocusClock();
 
   if (!active || activeTab === 'focus') return null;
 
   const timing = computeFocusTiming(active, nowMs);
   const displaySec = active.targetDurationSec > 0 ? timing.remainingSec : timing.elapsedSec;
   const subject = subjectMap.get(active.subjectId);
+  const isLockedRunning = active.isRunning && Boolean(active.forceLock) && active.phase === 'focus';
+
+  const handleActionClick = () => {
+    if (isLockedRunning) {
+      requestGuardedAction('pause');
+      return;
+    }
+    togglePause();
+  };
 
   return (
     <div className="sticky top-0 z-30 mx-auto max-w-2xl px-4 pt-2">
@@ -38,9 +48,9 @@ export function FloatingFocusPill() {
         </button>
         <button
           type="button"
-          onClick={togglePause}
+          onClick={handleActionClick}
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/15 transition hover:bg-white/25"
-          aria-label={active.isRunning ? '暂停计时' : '继续计时'}
+          aria-label={isLockedRunning ? '跳转验证后暂停' : active.isRunning ? '暂停计时' : '继续计时'}
         >
           {active.isRunning ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 translate-x-0.5" />}
         </button>

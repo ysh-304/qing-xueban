@@ -7,6 +7,7 @@ import type { StorageStats } from '../../types/models';
 interface DataBackupCardProps {
   protectCardsRemaining: number;
   storageStats: StorageStats;
+  importDisabledReason?: string;
   onPickedBackupJson: (jsonText: string) => void;
   onPruneImages: (days: number) => Promise<number>;
   onToast: (message: string, tone?: 'info' | 'success' | 'warning') => void;
@@ -15,6 +16,7 @@ interface DataBackupCardProps {
 export function DataBackupCard({
   protectCardsRemaining,
   storageStats,
+  importDisabledReason,
   onPickedBackupJson,
   onPruneImages,
   onToast,
@@ -111,14 +113,19 @@ export function DataBackupCard({
         </button>
         <button
           type="button"
+          disabled={Boolean(importDisabledReason)}
+          title={importDisabledReason}
           onClick={() => fileRef.current?.click()}
-          className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 py-2.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+          className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 py-2.5 text-xs font-semibold text-slate-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
         >
           <Upload className="h-3.5 w-3.5 text-blue-600" />
           导入恢复备份
         </button>
         <input ref={fileRef} type="file" accept=".json,application/json" onChange={handlePickBackupFile} className="hidden" />
       </div>
+      <p className="text-[11px] text-slate-400">
+        {importDisabledReason || '隐私保护：导出 JSON 备份时自动剥离共学登录令牌与锁机密码。'}
+      </p>
 
       <div className="rounded-2xl bg-slate-50 p-3 text-xs dark:bg-slate-800/70">
         <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">

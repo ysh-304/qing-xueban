@@ -115,13 +115,16 @@ public final class InstalledAppsScanner {
 
     private static String drawableToDataUrl(Drawable drawable, int sizePx) {
         Bitmap bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bitmap);
-        drawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
-        drawable.draw(canvas);
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        bitmap.compress(Bitmap.CompressFormat.PNG, 85, baos);
-        byte[] bytes = baos.toByteArray();
-        bitmap.recycle();
-        return "data:image/png;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
+        try {
+            Canvas canvas = new Canvas(bitmap);
+            drawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
+            drawable.draw(canvas);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            bitmap.compress(Bitmap.CompressFormat.PNG, 85, baos);
+            byte[] bytes = baos.toByteArray();
+            return "data:image/png;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
+        } finally {
+            bitmap.recycle();
+        }
     }
 }

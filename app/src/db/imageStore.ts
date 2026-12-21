@@ -4,21 +4,12 @@ import { deleteOne, getAll, getByKey, putOne, STORES } from './database';
 const MAX_EDGE = 1080;
 const SOFT_LIMIT_BYTES = 220 * 1024;
 
-function loadImageDimensions(file: File): Promise<{
+function loadImageWithElement(file: File): Promise<{
   drawSource: CanvasImageSource;
   width: number;
   height: number;
   cleanup: () => void;
 }> {
-  if (typeof createImageBitmap === 'function') {
-    return createImageBitmap(file).then((bitmap) => ({
-      drawSource: bitmap,
-      width: bitmap.width,
-      height: bitmap.height,
-      cleanup: () => bitmap.close(),
-    }));
-  }
-
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
@@ -36,6 +27,25 @@ function loadImageDimensions(file: File): Promise<{
     };
     img.src = url;
   });
+}
+
+function loadImageDimensions(file: File): Promise<{
+  drawSource: CanvasImageSource;
+  width: number;
+  height: number;
+  cleanup: () => void;
+}> {
+  if (typeof createImageBitmap === 'function') {
+    return createImageBitmap(file)
+      .then((bitmap) => ({
+        drawSource: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        cleanup: () => bitmap.close(),
+      }))
+      .catch(() => loadImageWithElement(file));
+  }
+  return loadImageWithElement(file);
 }
 
 function canvasToJpegBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {

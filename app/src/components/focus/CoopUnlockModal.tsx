@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Clock, Delete, LockKeyhole, ShieldAlert, UserCheck } from 'lucide-react';
+import { Clock, LockKeyhole, ShieldAlert, UserCheck } from 'lucide-react';
 import type { RoomMemberView, UnlockAction, UnlockRequest } from '../../types/multiplayer';
 import { verifyLockPin } from '../../utils/focusGuard';
-import { triggerHaptic } from '../../utils/feedback';
 import { DEFAULT_LOCK_MOTTO } from '../../db/defaults';
 import { ModalShell } from '../ModalShell';
+import { NumericPinPad, usePinCooldown } from '../NumericPinPad';
 
 const ACTION_LABELS: Record<UnlockAction, string> = {
   pause: '暂停专注',
@@ -55,36 +55,46 @@ export function CoopUnlockModal({
   const [input, setInput] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const cooldown = usePinCooldown(`coop_${sessionId}`);
 
+  // 仅在弹窗打开瞬间清空输入，绝不因切换队友或收到 WS 快照清空密码和理由
   useEffect(() => {
     if (!open) return;
     setInput('');
     setError('');
     setReason('');
-    if (candidates.length === 1) {
-      setSelectedTargetId(candidates[0].userId);
-    } else if (!candidates.some((c) => c.userId === selectedTargetId)) {
-      setSelectedTargetId(candidates[0]?.userId ?? '');
-    }
-  }, [candidates, open, selectedTargetId]);
+  }, [open]);
 
-  const appendDigit = (digit: string) => {
-    if (input.length >= 6) return;
-    setInput((prev) => prev + digit);
-    setError('');
-  };
+  // 候选列表变化时仅修正无效的选中目标，保留用户输入
+  useEffect(() => {
+    if (!open) return;
+    setSelectedTargetId((prev) => {
+      if (candidates.length === 1) return candidates[0].userId;
+      if (prev && candidates.some((c) => c.userId === prev)) return prev;
+      return candidates[0]?.userId ?? '';
+    });
+  }, [candidates, open]);
 
   const handleConfirm = async () => {
     if (!selectedTargetId) {
       setError('请选择 1 位要邀请协助解锁的队友');
       return;
     }
-    if (!verifyLockPin(input, expectedPin)) {
-      setError('你的锁机密码不正确，请手动重试（禁用指纹/面容）');
-      setInput('');
-      triggerHaptic(true, 120);
+    if (cooldown.isCoolingDown) {
+      setError(`输错次数过多，请 ${cooldown.coolingSec} 秒后再试`);
       return;
     }
+    if (!verifyLockPin(input, expectedPin)) {
+      const res = cooldown.recordFailure();
+      setInput('');
+      setError(
+        res.locked
+          ? `输错过多，请 ${res.cooldownSec} 秒后再试`
+          : `你的锁机密码不正确，还剩 ${res.leftTries} 次机会`,
+      );
+      return;
+    }
+    cooldown.resetFailures();
     setSubmitting(true);
     const ok = await onSubmitRequest({
       targetUserId: selectedTargetId,
@@ -98,6 +108,10 @@ export function CoopUnlockModal({
       setError('');
     }
   };
+
+  const displayError = cooldown.isCoolingDown
+    ? `输错过多，请 ${cooldown.coolingSec} 秒后再试`
+    : error;
 
   return (
     <ModalShell
@@ -202,62 +216,17 @@ export function CoopUnlockModal({
             className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           />
 
-          <div className="flex h-12 items-center justify-center gap-3 rounded-2xl bg-slate-100 px-4 dark:bg-slate-800">
-            {Array.from({ length: Math.max(4, Math.min(6, expectedPin ? expectedPin.length : 6)) }).map(
-              (_, idx) => (
-                <span
-                  key={idx}
-                  className={`h-3 w-3 rounded-full transition ${
-                    idx < input.length
-                      ? 'scale-110 bg-blue-700 dark:bg-sky-400'
-                      : 'border-2 border-slate-300 dark:border-slate-600'
-                  }`}
-                />
-              ),
-            )}
-          </div>
-
-          <div className="min-h-[16px] text-center text-xs font-medium text-rose-600 dark:text-rose-400">
-            {error}
-          </div>
-
-          <div className="grid grid-cols-3 gap-1.5">
-            {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
-              <button
-                key={d}
-                type="button"
-                onClick={() => appendDigit(d)}
-                className="flex h-11 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-lg font-bold text-slate-900 active:scale-95 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              >
-                {d}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => {
-                setInput('');
-                setError('');
-              }}
-              className="flex h-11 items-center justify-center rounded-xl border border-slate-200 bg-slate-100 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300"
-            >
-              清空
-            </button>
-            <button
-              type="button"
-              onClick={() => appendDigit('0')}
-              className="flex h-11 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-lg font-bold text-slate-900 active:scale-95 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-            >
-              0
-            </button>
-            <button
-              type="button"
-              onClick={() => setInput((prev) => prev.slice(0, -1))}
-              className="flex h-11 items-center justify-center rounded-xl border border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300"
-              aria-label="退格"
-            >
-              <Delete className="h-4.5 w-4.5" />
-            </button>
-          </div>
+          <NumericPinPad
+            value={input}
+            dotCount={expectedPin ? expectedPin.length : 6}
+            errorText={displayError}
+            disabled={cooldown.isCoolingDown}
+            compact
+            onChange={(next) => {
+              setInput(next);
+              if (!cooldown.isCoolingDown) setError('');
+            }}
+          />
 
           <div className="grid grid-cols-2 gap-2 pt-0.5">
             <button
@@ -269,7 +238,7 @@ export function CoopUnlockModal({
             </button>
             <button
               type="button"
-              disabled={submitting || !selectedTargetId}
+              disabled={submitting || !selectedTargetId || cooldown.isCoolingDown}
               onClick={() => void handleConfirm()}
               className="rounded-2xl bg-blue-700 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
             >

@@ -32,6 +32,7 @@ export const STORES = {
 } as const;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+let recomputeChain: Promise<unknown> = Promise.resolve();
 
 export function openDatabase(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
@@ -69,7 +70,21 @@ export function openDatabase(): Promise<IDBDatabase> {
         s.createIndex('createdAt', 'createdAt', { unique: false });
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onblocked = () => {
+      dbPromise = null;
+      reject(new Error('数据库升级被其他页面阻塞，请关闭多余窗口后重试'));
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
     req.onerror = () => {
       dbPromise = null;
       reject(req.error);
@@ -223,42 +238,44 @@ export async function loadAllData(): Promise<{
   };
 }
 
-/** 安全删除科目：将已有任务/记录/模板条目重新归入“其他” */
+/** 安全删除科目：在单一读写事务内将已有任务/记录/模板条目归入“不分类” */
 export async function deleteSubjectSafely(subjectId: string): Promise<void> {
   if (subjectId === 'other') return;
   const now = Date.now();
-  const [tasks, sessions, templates] = await Promise.all([
-    getAll<StudyTask>(STORES.tasks),
-    getAll<FocusSession>(STORES.sessions),
-    getAll<PlanTemplate>(STORES.templates),
-  ]);
-
-  const affectedTasks = tasks
-    .filter((t) => t.subjectId === subjectId)
-    .map((t) => ({ ...t, subjectId: 'other', updatedAt: now }));
-  const affectedSessions = sessions
-    .filter((s) => s.subjectId === subjectId)
-    .map((s) => ({ ...s, subjectId: 'other', updatedAt: now }));
-  const affectedTemplates = templates
-    .filter((tpl) => tpl.items.some((i) => i.subjectId === subjectId))
-    .map((tpl) => ({
-      ...tpl,
-      items: tpl.items.map((i) => (i.subjectId === subjectId ? { ...i, subjectId: 'other' } : i)),
-      updatedAt: now,
-    }));
-
   const db = await openDatabase();
   const tx = db.transaction(
     [STORES.subjects, STORES.tasks, STORES.sessions, STORES.templates],
     'readwrite',
   );
-  tx.objectStore(STORES.subjects).delete(subjectId);
   const taskStore = tx.objectStore(STORES.tasks);
-  for (const t of affectedTasks) taskStore.put(t);
   const sessionStore = tx.objectStore(STORES.sessions);
-  for (const s of affectedSessions) sessionStore.put(s);
   const tplStore = tx.objectStore(STORES.templates);
-  for (const tpl of affectedTemplates) tplStore.put(tpl);
+  const [tasks, sessions, templates] = await Promise.all([
+    reqToPromise(taskStore.getAll()) as Promise<StudyTask[]>,
+    reqToPromise(sessionStore.getAll()) as Promise<FocusSession[]>,
+    reqToPromise(tplStore.getAll()) as Promise<PlanTemplate[]>,
+  ]);
+
+  tx.objectStore(STORES.subjects).delete(subjectId);
+  for (const t of tasks) {
+    if (t.subjectId === subjectId) {
+      taskStore.put({ ...t, subjectId: 'other', updatedAt: now });
+    }
+  }
+  for (const s of sessions) {
+    if (s.subjectId === subjectId) {
+      sessionStore.put({ ...s, subjectId: 'other', updatedAt: now });
+    }
+  }
+  for (const tpl of templates) {
+    if (tpl.items.some((i) => i.subjectId === subjectId)) {
+      tplStore.put({
+        ...tpl,
+        items: tpl.items.map((i) => (i.subjectId === subjectId ? { ...i, subjectId: 'other' } : i)),
+        updatedAt: now,
+      });
+    }
+  }
   await txDone(tx);
 }
 
@@ -294,40 +311,43 @@ export async function getStorageStats(): Promise<StorageStats> {
   };
 }
 
-/** 清理早于 N 天的留痕图片（仅移除图片 Blob，文字学习记录与统计完整保留） */
+/** 清理早于 N 天的留痕图片（单一读写事务原子清理并解除记录引用） */
 export async function pruneOldProofImages(olderThanDays: number): Promise<number> {
   const cutoff = Date.now() - olderThanDays * 24 * 60 * 60 * 1000;
-  const [images, sessions] = await Promise.all([
-    getAll<ProofImageRecord>(STORES.proofImages),
-    getAll<FocusSession>(STORES.sessions),
-  ]);
-
-  const toDelete = images.filter((img) => img.createdAt < cutoff);
-  if (toDelete.length === 0) return 0;
-  const deleteIds = new Set(toDelete.map((i) => i.id));
-  const now = Date.now();
-  const affectedSessions = sessions
-    .filter((s) => s.proofImageId && deleteIds.has(s.proofImageId))
-    .map((s) => ({ ...s, proofImageId: undefined, updatedAt: now }));
-
   const db = await openDatabase();
   const tx = db.transaction([STORES.proofImages, STORES.sessions], 'readwrite');
   const imgStore = tx.objectStore(STORES.proofImages);
-  for (const id of deleteIds) imgStore.delete(id);
   const sesStore = tx.objectStore(STORES.sessions);
-  for (const s of affectedSessions) sesStore.put(s);
+  const [images, sessions] = await Promise.all([
+    reqToPromise(imgStore.getAll()) as Promise<ProofImageRecord[]>,
+    reqToPromise(sesStore.getAll()) as Promise<FocusSession[]>,
+  ]);
+
+  const deleteIds = new Set(images.filter((img) => img.createdAt < cutoff).map((i) => i.id));
+  if (deleteIds.size === 0) {
+    await txDone(tx);
+    return 0;
+  }
+  const now = Date.now();
+  for (const id of deleteIds) imgStore.delete(id);
+  for (const s of sessions) {
+    if (s.proofImageId && deleteIds.has(s.proofImageId)) {
+      sesStore.put({ ...s, proofImageId: undefined, updatedAt: now });
+    }
+  }
   await txDone(tx);
-  return toDelete.length;
+  return deleteIds.size;
 }
 
-/** 单张删除留痕图片并解除记录引用 */
+/** 单张删除留痕图片并解除记录引用（单一读写事务） */
 export async function removeProofImageFromSession(sessionId: string, imageId: string): Promise<void> {
-  const session = await getByKey<FocusSession>(STORES.sessions, sessionId);
   const db = await openDatabase();
   const tx = db.transaction([STORES.proofImages, STORES.sessions], 'readwrite');
+  const sesStore = tx.objectStore(STORES.sessions);
+  const session = (await reqToPromise(sesStore.get(sessionId))) as FocusSession | undefined;
   tx.objectStore(STORES.proofImages).delete(imageId);
   if (session) {
-    tx.objectStore(STORES.sessions).put({
+    sesStore.put({
       ...session,
       proofImageId: undefined,
       updatedAt: Date.now(),
@@ -336,8 +356,8 @@ export async function removeProofImageFromSession(sessionId: string, imageId: st
   await txDone(tx);
 }
 
-/** 将所有记录按日期聚合重算 DailySummary，同时保留已标记的保护日 */
-export async function recomputeDailySummaries(
+/** 在单一事务内原子重算 DailySummary（串行排队防并发覆盖保护卡与历史汇总） */
+export function recomputeDailySummaries(
   dailyGoalMin: number,
   calculateScoreFn: (args: {
     effectiveSec: number;
@@ -348,59 +368,75 @@ export async function recomputeDailySummaries(
     totalTasks: number;
   }) => { total: number },
 ): Promise<DailySummary[]> {
-  const [sessions, tasks, existingSummaries] = await Promise.all([
-    getAll<FocusSession>(STORES.sessions),
-    getAll<StudyTask>(STORES.tasks),
-    getAll<DailySummary>(STORES.dailySummaries),
-  ]);
+  const task = async (): Promise<DailySummary[]> => {
+    const db = await openDatabase();
+    const tx = db.transaction(
+      [STORES.sessions, STORES.tasks, STORES.dailySummaries],
+      'readwrite',
+    );
+    const sesStore = tx.objectStore(STORES.sessions);
+    const taskStore = tx.objectStore(STORES.tasks);
+    const sumStore = tx.objectStore(STORES.dailySummaries);
 
-  const protectedMap = new Map<string, boolean>();
-  for (const s of existingSummaries) {
-    if (s.protectedByCard) protectedMap.set(s.dateKey, true);
-  }
+    const [sessions, tasks, existingSummaries] = await Promise.all([
+      reqToPromise(sesStore.getAll()) as Promise<FocusSession[]>,
+      reqToPromise(taskStore.getAll()) as Promise<StudyTask[]>,
+      reqToPromise(sumStore.getAll()) as Promise<DailySummary[]>,
+    ]);
 
-  const allDates = new Set<string>(protectedMap.keys());
-  for (const s of sessions) allDates.add(s.dateKey);
-  for (const t of tasks) allDates.add(t.dateKey);
+    const protectedMap = new Map<string, boolean>();
+    for (const s of existingSummaries) {
+      if (s.protectedByCard) protectedMap.set(s.dateKey, true);
+    }
 
-  const now = Date.now();
-  const results: DailySummary[] = [];
+    const allDates = new Set<string>(protectedMap.keys());
+    for (const s of sessions) allDates.add(s.dateKey);
+    for (const t of tasks) allDates.add(t.dateKey);
 
-  for (const dateKey of allDates) {
-    const daySessions = sessions.filter((s) => s.dateKey === dateKey && s.status === 'completed');
-    const dayTasks = tasks.filter((t) => t.dateKey === dateKey);
-    const effectiveSec = daySessions.reduce((acc, s) => acc + s.effectiveDurationSec, 0);
-    const distractionTotalSec = daySessions.reduce((acc, s) => acc + s.distractionTotalSec, 0);
-    const distractionCount = daySessions.reduce((acc, s) => acc + s.distractionCount, 0);
-    const completedTasks = dayTasks.filter((t) => t.completed).length;
-    const goalMet = effectiveSec >= Math.max(1, dailyGoalMin) * 60;
-    const protectedByCard = Boolean(protectedMap.get(dateKey));
-    const score = calculateScoreFn({
-      effectiveSec,
-      distractionTotalSec,
-      distractionCount,
-      dailyGoalMin,
-      completedTasks,
-      totalTasks: dayTasks.length,
-    });
+    const now = Date.now();
+    const results: DailySummary[] = [];
 
-    results.push({
-      dateKey,
-      totalEffectiveSec: effectiveSec,
-      completedSessions: daySessions.length,
-      completedTasks,
-      distractionCount,
-      focusScore: score.total,
-      goalMet,
-      protectedByCard,
-      updatedAt: now,
-      syncStatus: 'local',
-    });
-  }
+    for (const dateKey of allDates) {
+      const daySessions = sessions.filter((s) => s.dateKey === dateKey && s.status === 'completed');
+      const dayTasks = tasks.filter((t) => t.dateKey === dateKey);
+      const effectiveSec = daySessions.reduce((acc, s) => acc + s.effectiveDurationSec, 0);
+      const distractionTotalSec = daySessions.reduce((acc, s) => acc + s.distractionTotalSec, 0);
+      const distractionCount = daySessions.reduce((acc, s) => acc + s.distractionCount, 0);
+      const completedTasks = dayTasks.filter((t) => t.completed).length;
+      const goalMet = effectiveSec >= Math.max(1, dailyGoalMin) * 60;
+      const protectedByCard = Boolean(protectedMap.get(dateKey));
+      const score = calculateScoreFn({
+        effectiveSec,
+        distractionTotalSec,
+        distractionCount,
+        dailyGoalMin,
+        completedTasks,
+        totalTasks: dayTasks.length,
+      });
 
-  await clearStore(STORES.dailySummaries);
-  if (results.length > 0) {
-    await putMany(STORES.dailySummaries, results);
-  }
-  return results;
+      results.push({
+        dateKey,
+        totalEffectiveSec: effectiveSec,
+        completedSessions: daySessions.length,
+        completedTasks,
+        distractionCount,
+        focusScore: score.total,
+        goalMet,
+        protectedByCard,
+        updatedAt: now,
+        syncStatus: 'local',
+      });
+    }
+
+    sumStore.clear();
+    for (const row of results) {
+      sumStore.put(row);
+    }
+    await txDone(tx);
+    return results;
+  };
+
+  const next = recomputeChain.then(task, task);
+  recomputeChain = next.catch(() => {});
+  return next;
 }

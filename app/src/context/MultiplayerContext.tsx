@@ -1,6 +1,4 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { App as CapApp } from '@capacitor/app';
-import { Capacitor } from '@capacitor/core';
 import type { PlanTemplate } from '../types/models';
 import type {
   ConnectionState,
@@ -11,12 +9,9 @@ import type {
   UnlockAction,
   UnlockRequest,
 } from '../types/multiplayer';
-import { playFocusChime, triggerHaptic } from '../utils/feedback';
 import {
-  cancelUnlockRequest,
   computeLocalStudyStats,
   createRoom,
-  createUnlockRequest,
   deleteRoomTemplate,
   fetchMe,
   joinRoom,
@@ -25,16 +20,14 @@ import {
   MultiplayerApiError,
   normalizeServerUrl,
   pingServer,
-  pushPresence,
   registerProfile,
-  respondUnlockRequest,
   sendInteraction,
   shareRoomTemplate,
-  shouldEnforceCoopLock,
   updateProfile,
   updateRoom,
 } from '../utils/multiplayerApi';
-import { MultiplayerWsClient } from '../utils/multiplayerClient';
+import { useMultiplayerConnection } from '../hooks/useMultiplayerConnection';
+import { useCoopUnlock } from '../hooks/useCoopUnlock';
 import { useAppData } from './AppDataContext';
 import { useFocus } from './FocusContext';
 
@@ -125,32 +118,15 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
   const serverUrl = settings.multiplayerServerUrl ?? '';
   const token = settings.multiplayerToken ?? '';
 
-  const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
   const [loading, setLoading] = useState(false);
   const [errorText, setErrorText] = useState('');
   const [user, setUser] = useState<MultiplayerUser | null>(null);
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
-  const [unlockRequests, setUnlockRequests] = useState<UnlockRequest[]>([]);
-  const [consumedApprovedIds, setConsumedApprovedIds] = useState<string[]>([]);
   const [lastReadTs, setLastReadTs] = useState<number>(() => readLastReadTs());
 
-  const wsRef = useRef<MultiplayerWsClient | null>(null);
-  const presenceTimerRef = useRef<number | null>(null);
-  const lastPresenceJsonRef = useRef<string>('');
-  const activeTabRef = useRef(activeTab);
-  const userRef = useRef<MultiplayerUser | null>(user);
-  const soundRef = useRef(settings.soundEnabled);
-  const vibrateRef = useRef(settings.vibrateEnabled);
-  const refreshRoomRef = useRef<() => Promise<void>>(async () => {});
-  const sendPresenceNowRef = useRef<(force?: boolean) => Promise<void>>(async () => {});
   const updateSettingsRef = useRef(updateSettings);
   const toastRef = useRef(toast);
-  const markReadRef = useRef<() => void>(() => {});
-
-  activeTabRef.current = activeTab;
-  userRef.current = user;
-  soundRef.current = settings.soundEnabled;
-  vibrateRef.current = settings.vibrateEnabled;
+  const stopReconnectRef = useRef<() => void>(() => {});
   updateSettingsRef.current = updateSettings;
   toastRef.current = toast;
 
@@ -159,14 +135,17 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
     setLastReadTs(now);
     writeLastReadTs(now);
   }, []);
-  markReadRef.current = markInteractionsRead;
 
-  const clearPresenceTimer = useCallback(() => {
-    if (presenceTimerRef.current !== null) {
-      window.clearTimeout(presenceTimerRef.current);
-      presenceTimerRef.current = null;
-    }
-  }, []);
+  const coop = useCoopUnlock({
+    enabled,
+    serverUrl,
+    token,
+    user,
+    snapshot,
+    active,
+    setActiveCoopLockRequired,
+    toast,
+  });
 
   const buildCurrentPresence = useCallback((): PresenceReportPayload => {
     const stats = computeLocalStudyStats({
@@ -229,22 +208,6 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
     todayKey,
   ]);
 
-  const sendPresenceNow = useCallback(
-    async (force = false) => {
-      if (!enabled || !serverUrl || !token) return;
-      const payload = buildCurrentPresence();
-      const serialized = JSON.stringify(payload);
-      if (!force && serialized === lastPresenceJsonRef.current) return;
-      try {
-        await pushPresence(serverUrl, token, payload);
-        lastPresenceJsonRef.current = serialized;
-      } catch {
-        // 断网或服务端不可达时静默降级，不打断单人学习
-      }
-    },
-    [buildCurrentPresence, enabled, serverUrl, token],
-  );
-
   const refreshRoom = useCallback(async () => {
     if (!enabled || !serverUrl || !token) return;
     setLoading(true);
@@ -253,14 +216,16 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
       const me = await fetchMe(serverUrl, token);
       setUser(me.user);
       setSnapshot(me.snapshot);
-      setUnlockRequests(Array.isArray(me.unlockRequests) ? me.unlockRequests : []);
+      coop.replaceUnlockRequests(Array.isArray(me.unlockRequests) ? me.unlockRequests : []);
       if (me.snapshot?.room.code !== settings.multiplayerRoomCode) {
         await updateSettingsRef.current({ multiplayerRoomCode: me.snapshot?.room.code ?? '' });
       }
     } catch (err) {
       if (err instanceof MultiplayerApiError && err.status === 401) {
+        stopReconnectRef.current();
         setUser(null);
         setSnapshot(null);
+        coop.clearUnlockRequests();
         await updateSettingsRef.current({ multiplayerToken: '', multiplayerRoomCode: '' });
         toastRef.current('登录凭证已失效，请重新填写昵称连接', 'warning');
       } else {
@@ -269,130 +234,40 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
     } finally {
       setLoading(false);
     }
-  }, [enabled, serverUrl, token, settings.multiplayerRoomCode]);
+  }, [coop.clearUnlockRequests, coop.replaceUnlockRequests, enabled, serverUrl, token, settings.multiplayerRoomCode]);
 
-  refreshRoomRef.current = refreshRoom;
-  sendPresenceNowRef.current = sendPresenceNow;
+  const handleClearRoomState = useCallback(() => {
+    setSnapshot(null);
+    setUser(null);
+    coop.clearUnlockRequests();
+    setErrorText('');
+  }, [coop.clearUnlockRequests]);
 
-  // 严格静默门禁：关闭多人模式时立刻断开长连接并清理定时器；仅在启用态/地址/令牌变更时重建连接
-  useEffect(() => {
-    if (!enabled || !serverUrl || !token) {
-      wsRef.current?.disconnect();
-      wsRef.current = null;
-      clearPresenceTimer();
-      lastPresenceJsonRef.current = '';
-      setConnectionState('disconnected');
-      if (!enabled) {
-        setSnapshot(null);
-        setUser(null);
-        setUnlockRequests([]);
-        setErrorText('');
-      }
-      return;
-    }
+  const handleResetLocalRoom = useCallback(async () => {
+    await updateSettingsRef.current({ multiplayerRoomCode: '' });
+  }, []);
 
-    const client = new MultiplayerWsClient({
-      onStateChange: (st) => {
-        setConnectionState(st);
-        if (st === 'connected') {
-          void sendPresenceNowRef.current(true);
-        }
-      },
-      onMessage: (msg) => {
-        if (msg.type === 'room_snapshot') {
-          setSnapshot(msg.snapshot);
-          setErrorText('');
-        } else if (msg.type === 'kicked') {
-          setSnapshot(null);
-          setUnlockRequests([]);
-          void updateSettingsRef.current({ multiplayerRoomCode: '' });
-          toastRef.current(`你已被队长移出小队 ${msg.roomCode}`, 'warning');
-        } else if (msg.type === 'unlock_request') {
-          const req = msg.request;
-          setUnlockRequests((prev) => [req, ...prev.filter((item) => item.id !== req.id)]);
-          const myId = userRef.current?.id;
-          if (req.targetUserId === myId && req.status === 'pending') {
-            playFocusChime(soundRef.current);
-            triggerHaptic(vibrateRef.current, [140, 80, 140]);
-            toastRef.current(`${req.requesterNickname} 邀请你输入密码协助解锁`, 'warning');
-          }
-        } else if (msg.type === 'unlock_resolved') {
-          const req = msg.request;
-          setUnlockRequests((prev) => {
-            const exists = prev.some((item) => item.id === req.id);
-            return exists ? prev.map((item) => (item.id === req.id ? req : item)) : [req, ...prev];
-          });
-          const myId = userRef.current?.id;
-          if (req.requesterId === myId) {
-            if (req.status === 'approved') {
-              playFocusChime(soundRef.current);
-              triggerHaptic(vibrateRef.current, [80, 60, 120]);
-              toastRef.current(`${req.targetNickname} 已输密码同意解锁`, 'success');
-            } else if (req.status === 'rejected') {
-              toastRef.current(`${req.targetNickname} 暂未同意本次解锁，请继续专注`, 'warning');
-            }
-          }
-        } else if (msg.type === 'interaction') {
-          const act = msg.interaction;
-          const myId = userRef.current?.id;
-          if (act.fromUserId === myId) return;
-          const targeted = !act.toUserId || act.toUserId === myId;
-          if (!targeted) return;
-          const iconText = act.kind === 'nudge' ? '催学' : act.kind === 'coffee' ? '热咖啡' : '加油';
-          toastRef.current(`${act.fromNickname} · ${iconText}：${act.message}`, act.kind === 'nudge' ? 'warning' : 'success');
-          if (act.kind === 'nudge') {
-            playFocusChime(soundRef.current);
-            triggerHaptic(vibrateRef.current, [100, 60, 100]);
-          }
-          if (activeTabRef.current === 'multiplayer') {
-            markReadRef.current();
-          }
-        }
-      },
-    });
-    wsRef.current = client;
-    void refreshRoomRef.current();
-    client.connect(serverUrl, token);
-
-    const onVis = () => {
-      if (!document.hidden) {
-        client.reconnectNow();
-        void refreshRoomRef.current();
-      }
-    };
-    document.addEventListener('visibilitychange', onVis);
-
-    let capHandle: { remove: () => Promise<void> } | null = null;
-    if (Capacitor.isNativePlatform()) {
-      void CapApp.addListener('appStateChange', ({ isActive }) => {
-        if (isActive) {
-          client.reconnectNow();
-          void refreshRoomRef.current();
-        }
-      }).then((h) => {
-        capHandle = h;
-      });
-    }
-
-    return () => {
-      document.removeEventListener('visibilitychange', onVis);
-      void capHandle?.remove();
-      clearPresenceTimer();
-      client.disconnect();
-      wsRef.current = null;
-    };
-  }, [clearPresenceTimer, enabled, serverUrl, token]);
-
-  // 专注状态或今日/本周学习统计变化时，防抖 800ms 上报给小队
-  useEffect(() => {
-    if (!enabled || !serverUrl || !token || !user) return;
-    clearPresenceTimer();
-    presenceTimerRef.current = window.setTimeout(() => {
-      presenceTimerRef.current = null;
-      void sendPresenceNow(false);
-    }, 800);
-    return clearPresenceTimer;
-  }, [clearPresenceTimer, enabled, sendPresenceNow, serverUrl, token, user]);
+  const conn = useMultiplayerConnection({
+    enabled,
+    serverUrl,
+    token,
+    activeTab,
+    user,
+    soundEnabled: settings.soundEnabled,
+    vibrateEnabled: settings.vibrateEnabled,
+    buildPresence: buildCurrentPresence,
+    refreshRoom,
+    onSnapshot: setSnapshot,
+    onErrorText: setErrorText,
+    onResetLocalRoom: handleResetLocalRoom,
+    onClearRoomState: handleClearRoomState,
+    onUnlockRequest: coop.upsertUnlockRequest,
+    onUnlockResolved: coop.upsertUnlockRequest,
+    onUnlockSync: coop.replaceUnlockRequests,
+    onMarkRead: markInteractionsRead,
+    toast,
+  });
+  stopReconnectRef.current = conn.stopReconnect;
 
   // 切进共学页面时自动消除未读提醒
   useEffect(() => {
@@ -475,7 +350,7 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
         const res = await createRoom(serverUrl, token, payload);
         setSnapshot(res.snapshot);
         await updateSettings({ multiplayerRoomCode: res.snapshot.room.code });
-        await sendPresenceNow(true);
+        await conn.sendPresenceNow(true);
         toast(`小队已创建，邀请码：${res.snapshot.room.code}`, 'success');
         return true;
       } catch (err) {
@@ -485,7 +360,7 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
         setLoading(false);
       }
     },
-    [sendPresenceNow, serverUrl, token, toast, updateSettings],
+    [conn.sendPresenceNow, serverUrl, token, toast, updateSettings],
   );
 
   const joinTeam = useCallback(
@@ -496,7 +371,7 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
         const res = await joinRoom(serverUrl, token, code);
         setSnapshot(res.snapshot);
         await updateSettings({ multiplayerRoomCode: res.snapshot.room.code });
-        await sendPresenceNow(true);
+        await conn.sendPresenceNow(true);
         toast(`已加入「${res.snapshot.room.name}」`, 'success');
         return true;
       } catch (err) {
@@ -506,7 +381,7 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
         setLoading(false);
       }
     },
-    [sendPresenceNow, serverUrl, token, toast, updateSettings],
+    [conn.sendPresenceNow, serverUrl, token, toast, updateSettings],
   );
 
   const updateTeam = useCallback(
@@ -526,6 +401,10 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
   );
 
   const leaveTeam = useCallback(async (): Promise<boolean> => {
+    if (coop.coopLockActive) {
+      toast('共学双人联锁专注进行中，不可退出小队', 'warning');
+      return false;
+    }
     if (!serverUrl || !token || !snapshot) return false;
     try {
       await leaveRoom(serverUrl, token, snapshot.room.code);
@@ -537,7 +416,7 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
       toast(err instanceof Error ? err.message : '退出失败', 'warning');
       return false;
     }
-  }, [serverUrl, snapshot, token, toast, updateSettings]);
+  }, [coop.coopLockActive, serverUrl, snapshot, token, toast, updateSettings]);
 
   const kickTeammate = useCallback(
     async (userId: string): Promise<boolean> => {
@@ -563,7 +442,8 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
       if (!serverUrl || !token || !snapshot) return false;
       try {
         await sendInteraction(serverUrl, token, snapshot.room.code, params);
-        const label = params.kind === 'nudge' ? '已发出催学提醒' : params.kind === 'coffee' ? '已递出热咖啡' : '已发送加油';
+        const label =
+          params.kind === 'nudge' ? '已发出催学提醒' : params.kind === 'coffee' ? '已递出热咖啡' : '已发送加油';
         toast(label, 'success');
         return true;
       } catch (err) {
@@ -610,132 +490,18 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
   );
 
   const resetServerConfig = useCallback(async () => {
-    wsRef.current?.disconnect();
+    if (coop.coopLockActive) {
+      toast('共学双人联锁专注进行中，不可切换或重置服务器', 'warning');
+      return;
+    }
+    conn.disconnectNow();
     setUser(null);
     setSnapshot(null);
-    setUnlockRequests([]);
+    coop.clearUnlockRequests();
     setErrorText('');
     await updateSettings({ multiplayerToken: '', multiplayerRoomCode: '' });
     toast('已断开当前共学档案，可重新连接其他服务器', 'info');
-  }, [toast, updateSettings]);
-
-  const requestCoopUnlock = useCallback(
-    async (params: {
-      targetUserId: string;
-      action: UnlockAction;
-      sessionId: string;
-      reason?: string;
-    }): Promise<boolean> => {
-      if (!serverUrl || !token || !snapshot) return false;
-      try {
-        const res = await createUnlockRequest(serverUrl, token, snapshot.room.code, params);
-        setUnlockRequests((prev) => [
-          res.request,
-          ...prev
-            .map((it) =>
-              it.requesterId === res.request.requesterId && it.status === 'pending' && it.id !== res.request.id
-                ? { ...it, status: 'cancelled' as const }
-                : it,
-            )
-            .filter((it) => it.id !== res.request.id),
-        ]);
-        toast(`已向「${res.request.targetNickname}」发送定向解锁申请`, 'success');
-        return true;
-      } catch (err) {
-        toast(err instanceof Error ? err.message : '发起解锁申请失败', 'warning');
-        return false;
-      }
-    },
-    [serverUrl, snapshot, token, toast],
-  );
-
-  const respondCoopUnlock = useCallback(
-    async (requestId: string, decision: 'approve' | 'reject'): Promise<boolean> => {
-      if (!serverUrl || !token || !snapshot) return false;
-      try {
-        const res = await respondUnlockRequest(serverUrl, token, snapshot.room.code, requestId, decision);
-        setUnlockRequests((prev) => prev.map((it) => (it.id === requestId ? res.request : it)));
-        toast(decision === 'approve' ? '已输入密码协助队友解锁' : '已拒绝该解锁申请', 'info');
-        return true;
-      } catch (err) {
-        toast(err instanceof Error ? err.message : '审批失败', 'warning');
-        return false;
-      }
-    },
-    [serverUrl, snapshot, token, toast],
-  );
-
-  const cancelCoopUnlock = useCallback(
-    async (requestId: string): Promise<boolean> => {
-      if (!serverUrl || !token || !snapshot) return false;
-      try {
-        const res = await cancelUnlockRequest(serverUrl, token, snapshot.room.code, requestId);
-        setUnlockRequests((prev) => prev.map((it) => (it.id === requestId ? res.request : it)));
-        toast('已撤回本次解锁申请', 'info');
-        return true;
-      } catch (err) {
-        toast(err instanceof Error ? err.message : '撤回失败', 'warning');
-        return false;
-      }
-    },
-    [serverUrl, snapshot, token, toast],
-  );
-
-  const consumeApprovedUnlock = useCallback((requestId: string) => {
-    setConsumedApprovedIds((prev) => (prev.includes(requestId) ? prev : [...prev, requestId]));
-  }, []);
-
-  // 防死锁保护：若运行中因他人全部退队导致人数跌至 < 2，自动解除本地与原生联锁标记
-  useEffect(() => {
-    if (!active?.coopLockRequired || !snapshot) return;
-    if (snapshot.members.length < 2) {
-      setActiveCoopLockRequired(false);
-      toast('小队当前少于 2 人，已自动切换为单人密码解锁', 'info');
-    }
-  }, [active?.coopLockRequired, setActiveCoopLockRequired, snapshot, toast]);
-
-  const coopLockAvailable = Boolean(enabled && (snapshot?.members.length ?? 0) >= 2);
-  const coopLockActive = Boolean(
-    active &&
-      active.coopLockRequired &&
-      shouldEnforceCoopLock({
-        enabled,
-        memberCount: snapshot?.members.length ?? 0,
-        forceLock: Boolean(active.forceLock),
-        phase: active.phase,
-      }),
-  );
-
-  const incomingUnlockRequests = useMemo(() => {
-    if (!user) return [];
-    const now = Date.now();
-    return unlockRequests.filter(
-      (r) => r.targetUserId === user.id && r.status === 'pending' && r.expiresAt > now,
-    );
-  }, [unlockRequests, user]);
-
-  const outgoingUnlockRequest = useMemo(() => {
-    if (!user) return null;
-    const now = Date.now();
-    return (
-      unlockRequests.find(
-        (r) => r.requesterId === user.id && r.status === 'pending' && r.expiresAt > now,
-      ) ?? null
-    );
-  }, [unlockRequests, user]);
-
-  const approvedUnlockRequest = useMemo(() => {
-    if (!user || !active) return null;
-    return (
-      unlockRequests.find(
-        (r) =>
-          r.requesterId === user.id &&
-          r.sessionId === active.sessionId &&
-          r.status === 'approved' &&
-          !consumedApprovedIds.includes(r.id),
-      ) ?? null
-    );
-  }, [active, consumedApprovedIds, unlockRequests, user]);
+  }, [conn.disconnectNow, coop.clearUnlockRequests, coop.coopLockActive, toast, updateSettings]);
 
   const unreadCount = useMemo(() => {
     if (!enabled || !snapshot || !user) return 0;
@@ -745,54 +511,90 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
         (!it.toUserId || it.toUserId === user.id) &&
         it.createdAt > lastReadTs,
     ).length;
-    return msgCount + incomingUnlockRequests.length;
-  }, [enabled, incomingUnlockRequests.length, lastReadTs, snapshot, user]);
+    return msgCount + coop.incomingUnlockRequests.length;
+  }, [coop.incomingUnlockRequests.length, enabled, lastReadTs, snapshot, user]);
 
   const onlineMemberCount = useMemo(
     () => (snapshot ? snapshot.members.filter((m) => m.online).length : 0),
     [snapshot],
   );
 
-  const value: MultiplayerContextValue = {
-    enabled,
-    serverUrl,
-    token,
-    connectionState,
-    loading,
-    errorText,
-    user,
-    snapshot,
-    unreadCount,
-    onlineMemberCount,
-    coopLockAvailable,
-    coopLockActive,
-    unlockRequests,
-    incomingUnlockRequests,
-    outgoingUnlockRequest,
-    approvedUnlockRequest,
-    consumeApprovedUnlock,
-    requestCoopUnlock,
-    respondCoopUnlock,
-    cancelCoopUnlock,
-    testConnection,
-    setupProfile,
-    renameProfile,
-    createTeam,
-    joinTeam,
-    updateTeam,
-    leaveTeam,
-    kickTeammate,
-    interactWithMember,
-    publishTemplateToRoom,
-    removeRoomTemplate,
-    refreshRoom,
-    markInteractionsRead,
-    resetServerConfig,
-  };
-
-  return (
-    <MultiplayerContext.Provider value={value}>{children}</MultiplayerContext.Provider>
+  const value = useMemo<MultiplayerContextValue>(
+    () => ({
+      enabled,
+      serverUrl,
+      token,
+      connectionState: conn.connectionState,
+      loading,
+      errorText,
+      user,
+      snapshot,
+      unreadCount,
+      onlineMemberCount,
+      coopLockAvailable: coop.coopLockAvailable,
+      coopLockActive: coop.coopLockActive,
+      unlockRequests: coop.unlockRequests,
+      incomingUnlockRequests: coop.incomingUnlockRequests,
+      outgoingUnlockRequest: coop.outgoingUnlockRequest,
+      approvedUnlockRequest: coop.approvedUnlockRequest,
+      consumeApprovedUnlock: coop.consumeApprovedUnlock,
+      requestCoopUnlock: coop.requestCoopUnlock,
+      respondCoopUnlock: coop.respondCoopUnlock,
+      cancelCoopUnlock: coop.cancelCoopUnlock,
+      testConnection,
+      setupProfile,
+      renameProfile,
+      createTeam,
+      joinTeam,
+      updateTeam,
+      leaveTeam,
+      kickTeammate,
+      interactWithMember,
+      publishTemplateToRoom,
+      removeRoomTemplate,
+      refreshRoom,
+      markInteractionsRead,
+      resetServerConfig,
+    }),
+    [
+      enabled,
+      serverUrl,
+      token,
+      conn.connectionState,
+      loading,
+      errorText,
+      user,
+      snapshot,
+      unreadCount,
+      onlineMemberCount,
+      coop.coopLockAvailable,
+      coop.coopLockActive,
+      coop.unlockRequests,
+      coop.incomingUnlockRequests,
+      coop.outgoingUnlockRequest,
+      coop.approvedUnlockRequest,
+      coop.consumeApprovedUnlock,
+      coop.requestCoopUnlock,
+      coop.respondCoopUnlock,
+      coop.cancelCoopUnlock,
+      testConnection,
+      setupProfile,
+      renameProfile,
+      createTeam,
+      joinTeam,
+      updateTeam,
+      leaveTeam,
+      kickTeammate,
+      interactWithMember,
+      publishTemplateToRoom,
+      removeRoomTemplate,
+      refreshRoom,
+      markInteractionsRead,
+      resetServerConfig,
+    ],
   );
+
+  return <MultiplayerContext.Provider value={value}>{children}</MultiplayerContext.Provider>;
 }
 
 export function useMultiplayer(): MultiplayerContextValue {

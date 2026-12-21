@@ -5,6 +5,7 @@ import {
   LogOut,
   RefreshCw,
   Server,
+  Settings2,
   Trophy,
   Users,
   Wifi,
@@ -29,6 +30,11 @@ export function MultiplayerPage() {
   const [roomTab, setRoomTab] = useState<RoomTabKey>('wall');
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [editNickname, setEditNickname] = useState('');
+  const [teamModalOpen, setTeamModalOpen] = useState(false);
+  const [editTeamName, setEditTeamName] = useState('');
+  const [editTeamMax, setEditTeamMax] = useState(6);
+  const [editTeamGoalHours, setEditTeamGoalHours] = useState('10');
+  const [savingTeam, setSavingTeam] = useState(false);
 
   const handleCopyCode = async (code: string) => {
     try {
@@ -122,7 +128,7 @@ export function MultiplayerPage() {
         </div>
       </section>
 
-      {!mp.token || !mp.user ? (
+      {!mp.token ? (
         <ServerSetupCard
           initialServerUrl={resolveInitialServerUrl(mp.serverUrl)}
           defaultServerUrl={DEFAULT_MP_SERVER_URL}
@@ -133,6 +139,48 @@ export function MultiplayerPage() {
           onTestConnection={mp.testConnection}
           onSubmit={mp.setupProfile}
         />
+      ) : !mp.user ? (
+        <section className="space-y-3 rounded-3xl border border-slate-200/80 bg-white p-5 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-amber-50 text-amber-600 dark:bg-amber-950/50 dark:text-amber-300">
+            <WifiOff className="h-5 w-5" />
+          </div>
+          <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+            {mp.loading ? '正在同步共学档案…' : '暂时无法连上共学服务器'}
+          </h3>
+          <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+            已为你安全保留原有账号凭证（不会覆盖或丢失小队身份）。网络恢复后点重试即可回到大厅，单人计时与待办不受任何影响。
+          </p>
+          {mp.errorText && (
+            <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+              {mp.errorText}
+            </p>
+          )}
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            <button
+              type="button"
+              disabled={mp.loading}
+              onClick={() => void mp.refreshRoom()}
+              className="rounded-2xl bg-blue-700 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+            >
+              {mp.loading ? '重连中…' : '重试连接'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (mp.coopLockActive) {
+                  toast('共学双人联锁专注进行中，不可重置或切换服务器', 'warning');
+                  return;
+                }
+                if (window.confirm('确定断开并重置本地共学凭证吗？重置后需重新创建昵称档案。')) {
+                  void mp.resetServerConfig();
+                }
+              }}
+              className="rounded-2xl border border-slate-200 py-2.5 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:text-slate-300"
+            >
+              切换/重置账号
+            </button>
+          </div>
+        </section>
       ) : !mp.snapshot ? (
         <RoomLobbyView
           loading={mp.loading}
@@ -164,22 +212,42 @@ export function MultiplayerPage() {
                   </span>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (mp.coopLockActive) {
-                    toast('共学双人联锁专注进行中，不可退出小队', 'warning');
-                    return;
-                  }
-                  if (window.confirm('确定退出当前小队吗？本地学习记录不受影响。')) {
-                    void mp.leaveTeam();
-                  }
-                }}
-                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:border-rose-300 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                退出
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {isOwner && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditTeamName(mp.snapshot!.room.name);
+                      setEditTeamMax(mp.snapshot!.room.maxMembers);
+                      setEditTeamGoalHours(
+                        String(Math.max(1, Math.round(mp.snapshot!.room.weeklyGoalMin / 60))),
+                      );
+                      setTeamModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:border-blue-300 hover:text-blue-700 dark:border-slate-700 dark:text-slate-300"
+                    title="编辑小队信息"
+                  >
+                    <Settings2 className="h-3.5 w-3.5" />
+                    设置
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (mp.coopLockActive) {
+                      toast('共学双人联锁专注进行中，不可退出小队', 'warning');
+                      return;
+                    }
+                    if (window.confirm('确定退出当前小队吗？本地学习记录不受影响。')) {
+                      void mp.leaveTeam();
+                    }
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:border-rose-300 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  退出
+                </button>
+              </div>
             </div>
 
             <div className="mt-3 grid grid-cols-3 gap-1 rounded-2xl bg-slate-100 p-1 dark:bg-slate-800">
@@ -263,6 +331,76 @@ export function MultiplayerPage() {
             className="w-full rounded-2xl bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
           >
             保存昵称
+          </button>
+        </div>
+      </ModalShell>
+
+      <ModalShell open={teamModalOpen} onClose={() => setTeamModalOpen(false)} title="编辑小队信息">
+        <div className="space-y-3.5">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              小队名称（1~20 字）
+            </label>
+            <input
+              type="text"
+              maxLength={20}
+              value={editTeamName}
+              onChange={(e) => setEditTeamName(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                人数上限（2~6 人）
+              </label>
+              <select
+                value={editTeamMax}
+                onChange={(e) => setEditTeamMax(Number(e.target.value))}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                {[2, 3, 4, 5, 6].map((n) => (
+                  <option
+                    key={n}
+                    value={n}
+                    disabled={n < (mp.snapshot?.members.length ?? 2)}
+                  >
+                    {n} 人
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                共同周目标（小时）
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={168}
+                value={editTeamGoalHours}
+                onChange={(e) => setEditTeamGoalHours(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm tabular-nums outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={savingTeam || !editTeamName.trim()}
+            onClick={async () => {
+              const safeHours = Math.min(168, Math.max(1, Math.round(Number(editTeamGoalHours) || 10)));
+              setSavingTeam(true);
+              const ok = await mp.updateTeam({
+                name: editTeamName.trim(),
+                maxMembers: editTeamMax,
+                weeklyGoalMin: safeHours * 60,
+              });
+              setSavingTeam(false);
+              if (ok) setTeamModalOpen(false);
+            }}
+            className="w-full rounded-2xl bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+          >
+            {savingTeam ? '保存中…' : '保存小队设置'}
           </button>
         </div>
       </ModalShell>

@@ -9,9 +9,11 @@ export const MAX_ROOM_TEMPLATES = 20;
 export const MAX_TEMPLATE_ITEMS = 30;
 export const MAX_ALLOWED_APPS_REPORT = 30;
 export const UNLOCK_REQUEST_TTL_MS = 10 * 60_000;
+export const UNLOCK_REQUEST_COOLDOWN_MS = 10_000;
 export const DEFAULT_WEEKLY_GOAL_MIN = 600;
 export const MIN_WEEKLY_GOAL_MIN = 30;
 export const MAX_WEEKLY_GOAL_MIN = 10080;
+export const DEFAULT_TZ_OFFSET_MINUTES = 480; // 东八区 UTC+8
 
 export const INTERACTION_COOLDOWN_MS = {
   nudge: 60_000,
@@ -44,12 +46,17 @@ export class ApiError extends Error {
   }
 }
 
-/** 生成 6 位大写字母数字邀请码（剔除 0/O/1/I/L 易混字符） */
+/** 生成 6 位大写字母数字邀请码（拒绝采样消除取模偏差，剔除 0/O/1/I/L 易混字符） */
 export function generateRoomCode() {
-  const bytes = crypto.randomBytes(6);
+  const len = ROOM_CODE_ALPHABET.length; // 31
+  const limit = 256 - (256 % len); // 248
   let code = '';
-  for (let i = 0; i < 6; i += 1) {
-    code += ROOM_CODE_ALPHABET[bytes[i] % ROOM_CODE_ALPHABET.length];
+  while (code.length < 6) {
+    const bytes = crypto.randomBytes(12);
+    for (let i = 0; i < bytes.length && code.length < 6; i += 1) {
+      if (bytes[i] >= limit) continue;
+      code += ROOM_CODE_ALPHABET[bytes[i] % len];
+    }
   }
   return code;
 }
@@ -64,10 +71,15 @@ export function generateId(prefix = 'id') {
   return `${prefix}_${crypto.randomBytes(8).toString('hex')}`;
 }
 
-/** 清理并限制文本长度 */
+/** 清理控制字符、零宽/Bidi 干扰字符并限制文本长度 */
 export function sanitizeText(value, maxLen, fallback = '') {
   if (typeof value !== 'string') return fallback;
-  const cleaned = value.replace(/[\r\n\t]+/g, ' ').trim();
+  const cleaned = value
+    .replace(/[\r\n\t]+/g, ' ')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x1F\x7F]/g, '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '')
+    .trim();
   if (!cleaned) return fallback;
   return Array.from(cleaned).slice(0, maxLen).join('');
 }
@@ -86,8 +98,13 @@ export function normalizeColor(value, fallback = DEFAULT_AVATAR_COLORS[0]) {
   return fallback;
 }
 
+function isMissingOrInvalidNumberInput(value) {
+  return value === null || value === undefined || value === '' || typeof value === 'boolean';
+}
+
 /** 限制房间人数上限到 2..6 */
 export function normalizeMaxMembers(value, fallback = 6) {
+  if (isMissingOrInvalidNumberInput(value)) return fallback;
   const num = Number(value);
   if (!Number.isFinite(num)) return fallback;
   return Math.min(MAX_ROOM_MEMBERS, Math.max(MIN_ROOM_MEMBERS, Math.round(num)));
@@ -95,6 +112,7 @@ export function normalizeMaxMembers(value, fallback = 6) {
 
 /** 限制全队每周目标分钟数 */
 export function normalizeWeeklyGoalMin(value, fallback = DEFAULT_WEEKLY_GOAL_MIN) {
+  if (isMissingOrInvalidNumberInput(value)) return fallback;
   const num = Number(value);
   if (!Number.isFinite(num)) return fallback;
   return Math.min(MAX_WEEKLY_GOAL_MIN, Math.max(MIN_WEEKLY_GOAL_MIN, Math.round(num)));
@@ -102,6 +120,7 @@ export function normalizeWeeklyGoalMin(value, fallback = DEFAULT_WEEKLY_GOAL_MIN
 
 /** 校验并裁剪数字范围 */
 export function clampInt(value, min, max, fallback = min) {
+  if (isMissingOrInvalidNumberInput(value)) return fallback;
   const num = Number(value);
   if (!Number.isFinite(num)) return fallback;
   return Math.min(max, Math.max(min, Math.round(num)));
@@ -142,7 +161,17 @@ export function validatePresencePayload(input) {
   const taskTitle = sanitizeText(input.taskTitle, 40, '');
   const subjectName = sanitizeText(input.subjectName, 16, '');
   const subjectColor = normalizeColor(input.subjectColor, '#2563EB');
-  const startedAt = status === 'idle' ? null : clampInt(input.startedAt, 0, 9_999_999_999_999, 0) || null;
+  const now = Date.now();
+  const rawStartedAt =
+    status === 'idle' ? null : clampInt(input.startedAt, 0, now + 5 * 60_000, 0) || null;
+  let startedAt = null;
+  if (status !== 'idle') {
+    if (rawStartedAt === null || rawStartedAt < now - 24 * 3600_000 || rawStartedAt > now + 5 * 60_000) {
+      startedAt = rawStartedAt === null ? null : now;
+    } else {
+      startedAt = rawStartedAt;
+    }
+  }
   const targetDurationSec = status === 'idle' ? 0 : clampInt(input.targetDurationSec, 0, 86400, 0);
   const strictMode = Boolean(input.strictMode);
   const forceLock = Boolean(input.forceLock);
@@ -162,8 +191,10 @@ export function validatePresencePayload(input) {
   const todayMinutes = clampInt(input.todayMinutes, 0, 1440, 0);
   const todayScore = clampInt(input.todayScore, 0, 100, 0);
   const todayTasksDone = clampInt(input.todayTasksDone, 0, 200, 0);
-  const weekKey = sanitizeText(input.weekKey, 16, '');
-  const weekMinutes = clampInt(input.weekMinutes, 0, 10080, 0);
+  const rawWeekKey = sanitizeText(input.weekKey, 16, '');
+  const weekKey = /^\d{4}-W\d{2}$/.test(rawWeekKey) ? rawWeekKey : '';
+  const rawWeekMinutes = clampInt(input.weekMinutes, 0, 10080, 0);
+  const weekMinutes = Math.max(rawWeekMinutes, todayMinutes);
   const streakDays = clampInt(input.streakDays, 0, 3650, 0);
   return {
     status,
@@ -188,31 +219,49 @@ export function validatePresencePayload(input) {
 
 /** 校验并规范化定向联锁解锁申请 */
 export function validateUnlockRequestPayload(input) {
-  if (!input || typeof input !== 'object') {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new ApiError(400, '解锁申请数据格式不正确');
   }
   const targetUserId = sanitizeText(input.targetUserId, 64, '');
   if (!targetUserId) throw new ApiError(400, '请指定 1 位队友协助解锁');
-  const action = VALID_UNLOCK_ACTIONS.has(input.action) ? input.action : 'abandon';
+  if (input.action !== undefined && !VALID_UNLOCK_ACTIONS.has(input.action)) {
+    throw new ApiError(400, '不支持的解锁操作类型');
+  }
+  const action = input.action === undefined ? 'abandon' : input.action;
   const sessionId = sanitizeText(input.sessionId, 80, '');
+  if (!sessionId) throw new ApiError(400, '缺少当前专注会话标识');
   const reason = sanitizeText(input.reason, 40, '');
   return { targetUserId, action, sessionId, reason };
 }
 
-/** 生成默认日期键 YYYY-MM-DD */
-export function getLocalDateKey(date = new Date()) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
+function getEffectiveTzOffsetMin(tzOffsetMin) {
+  if (Number.isFinite(tzOffsetMin)) return tzOffsetMin;
+  const envVal = process.env.TZ_OFFSET_MINUTES;
+  if (envVal !== undefined && envVal !== '') {
+    const parsed = Number(envVal);
+    if (Number.isFinite(parsed) && parsed >= -720 && parsed <= 840) return parsed;
+  }
+  return DEFAULT_TZ_OFFSET_MINUTES;
+}
+
+/** 生成默认东八区（UTC+8，可由 TZ_OFFSET_MINUTES 覆盖）日期键 YYYY-MM-DD */
+export function getLocalDateKey(date = new Date(), tzOffsetMin = undefined) {
+  const offsetMin = getEffectiveTzOffsetMin(tzOffsetMin);
+  const shifted = new Date(date.getTime() + offsetMin * 60_000);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
 
-/** 生成默认 ISO 周键 YYYY-Www */
-export function getCurrentWeekKey(date = new Date()) {
-  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  const dayNum = d.getDay() || 7;
-  d.setDate(d.getDate() + 4 - dayNum);
-  const yearStart = new Date(d.getFullYear(), 0, 1);
-  const weekNo = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
-  return `${d.getFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+/** 生成基于 Date.UTC 与东八区偏移的 ISO 周键 YYYY-Www（免疫主机时区与夏令时） */
+export function getCurrentWeekKey(date = new Date(), tzOffsetMin = undefined) {
+  const offsetMin = getEffectiveTzOffsetMin(tzOffsetMin);
+  const shifted = new Date(date.getTime() + offsetMin * 60_000);
+  const dt = new Date(Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate()));
+  const dayNum = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((dt.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
 }

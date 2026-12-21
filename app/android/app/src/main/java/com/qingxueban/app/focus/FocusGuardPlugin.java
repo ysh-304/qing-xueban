@@ -203,12 +203,15 @@ public class FocusGuardPlugin extends Plugin {
     @PluginMethod
     public void setKeepScreenOn(PluginCall call) {
         boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
-        if (getActivity() != null) {
-            getActivity().runOnUiThread(() -> {
+        android.app.Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(() -> {
+                android.app.Activity current = getActivity();
+                if (current == null || current.isFinishing() || current.getWindow() == null) return;
                 if (enabled) {
-                    getActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    current.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 } else {
-                    getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    current.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 }
             });
         }
@@ -275,6 +278,7 @@ public class FocusGuardPlugin extends Plugin {
     @PluginMethod
     public void updateCoopLockState(PluginCall call) {
         boolean required = Boolean.TRUE.equals(call.getBoolean("required", false));
+        FocusGuardConfig.updatePersistedCoopLock(getContext(), required);
         FocusGuardService.updateCoopLockRequired(required);
         call.resolve();
     }
@@ -292,6 +296,7 @@ public class FocusGuardPlugin extends Plugin {
             if (unlockedEarly) editor.putBoolean(FocusGuardConfig.KEY_UNLOCKED_EARLY, false);
             if (coopRequested) editor.putBoolean(FocusGuardConfig.KEY_COOP_UNLOCK_REQUESTED, false);
             editor.apply();
+            FocusGuardService.clearTransientFlags();
         }
         JSObject ret = new JSObject();
         ret.put("sessionId", sessionId);

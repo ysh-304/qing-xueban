@@ -7,8 +7,8 @@ android {
         applicationId "com.qingxueban.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 16
-        versionName "2.2.0"
+        versionCode 17
+        versionName "2.3.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -19,6 +19,7 @@ android {
     signingConfigs {
         release {
             def ksPropsFile = rootProject.file('keystore/keystore.properties')
+            def isReleaseTask = gradle.startParameter.taskNames.any { it.toLowerCase().contains('release') }
             if (ksPropsFile.exists()) {
                 def ksProps = new Properties()
                 ksPropsFile.withInputStream { ksProps.load(it) }
@@ -29,6 +30,8 @@ android {
                 v1SigningEnabled true
                 v2SigningEnabled true
                 enableV3Signing true
+            } else if (isReleaseTask) {
+                throw new GradleException('未找到签名配置文件 keystore/keystore.properties，已中止 Release 打包')
             }
         }
     }

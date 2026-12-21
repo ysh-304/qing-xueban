@@ -46,7 +46,9 @@ public class FocusSummaryWidgetProvider extends AppWidgetProvider {
                 );
                 int focusMin = isToday ? snap.optInt("todayEffectiveMin", 0) : 0;
                 int goalMin = Math.max(1, snap.optInt("dailyGoalMin", 30));
-                int streak = snap.optInt("streakDays", 0);
+                int streak = WidgetStorage.isSnapshotFromYesterdayOrToday(snap)
+                    ? snap.optInt("streakDays", 0)
+                    : 0;
 
                 if (!cdTitle.isEmpty() && cdDays >= 0) {
                     views.setTextViewText(R.id.summary_cd_title, cdTitle);

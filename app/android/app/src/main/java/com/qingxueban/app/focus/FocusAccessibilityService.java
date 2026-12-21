@@ -59,11 +59,20 @@ public class FocusAccessibilityService extends AccessibilityService {
         }
 
         refreshImePackagesIfNeeded(SystemClock.elapsedRealtime());
-        if (imePackages.contains(pkg)) {
+        if (imePackages.contains(pkg) && isSoftKeyboardWindow(cls)) {
             return;
         }
 
         FocusGuardService.onAccessibilityPackageChanged(pkg, cls);
+    }
+
+    private boolean isSoftKeyboardWindow(String cls) {
+        if (cls == null || cls.isEmpty()) return true;
+        if (cls.contains("Activity")) return false;
+        return cls.startsWith("android.inputmethodservice.")
+            || cls.contains("InputMethod")
+            || cls.contains("SoftInput")
+            || cls.contains("Keyboard");
     }
 
     private void refreshImePackagesIfNeeded(long nowElapsed) {

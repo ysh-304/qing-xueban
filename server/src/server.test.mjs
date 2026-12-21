@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import WebSocket from 'ws';
 import { createMultiplayerServer } from './server.mjs';
+import {
+  clampInt,
+  getCurrentWeekKey,
+  getLocalDateKey,
+  normalizeMaxMembers,
+  normalizeWeeklyGoalMin,
+} from './protocol.mjs';
 
 let instance;
 let baseUrl;
@@ -39,7 +46,12 @@ function waitForMessage(ws, predicate, timeoutMs = 3000) {
 
 describe('轻学伴多人共学服务端端到端测试', () => {
   before(async () => {
-    instance = createMultiplayerServer({ host: '127.0.0.1', port: 0, dbPath: ':memory:' });
+    instance = createMultiplayerServer({
+      host: '127.0.0.1',
+      port: 0,
+      dbPath: ':memory:',
+      unlockCooldownMs: 0,
+    });
     const info = await instance.start();
     baseUrl = `http://127.0.0.1:${info.port}`;
     wsBaseUrl = `ws://127.0.0.1:${info.port}`;
@@ -317,5 +329,250 @@ describe('轻学伴多人共学服务端端到端测试', () => {
       ws.close();
       return new Promise((r) => ws.once('close', r));
     }));
+  });
+
+  it('protocol 东八区时区计算与数值边界校验准确', () => {
+    // 2026-12-20T16:30:00Z = 北京时间 2026-12-21 00:30（周一）
+    const bjMondayEarly = new Date('2026-12-20T16:30:00.000Z');
+    const bjMondayDay = new Date('2026-12-21T02:00:00.000Z');
+    assert.equal(getLocalDateKey(bjMondayEarly), '2026-12-21');
+    assert.equal(getCurrentWeekKey(bjMondayEarly), getCurrentWeekKey(bjMondayDay));
+
+    assert.equal(clampInt(null, 5, 60, 20), 20);
+    assert.equal(clampInt(undefined, 5, 60, 20), 20);
+    assert.equal(clampInt('', 5, 60, 20), 20);
+    assert.equal(clampInt(false, 5, 60, 20), 20);
+    assert.equal(normalizeMaxMembers(false, 6), 6);
+    assert.equal(normalizeWeeklyGoalMin('', 600), 600);
+  });
+
+  it('拦截畸形 JSON、超大请求体 413、强锁退队/踢人 409、离队权限 403、自互动与 WS 超大帧', async () => {
+    // 畸形 JSON: null 与数组均应返回 400
+    for (const raw of ['null', '[1,2,3]']) {
+      const res = await fetch(`${baseUrl}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: raw,
+      });
+      assert.equal(res.status, 400);
+    }
+
+    // 超 256KB 应返回合法 413 JSON
+    const bigRes = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nickname: 'a'.repeat(270 * 1024) }),
+    });
+    assert.equal(bigRes.status, 413);
+    const bigJson = await bigRes.json();
+    assert.ok(bigJson.error);
+
+    const a = (await reqJson('/api/auth/register', { method: 'POST', body: { nickname: '锁队甲' } })).data;
+    const b = (await reqJson('/api/auth/register', { method: 'POST', body: { nickname: '锁队乙' } })).data;
+    const created = await reqJson('/api/rooms', {
+      method: 'POST',
+      token: a.token,
+      body: { name: '强锁防护测试', maxMembers: 3, weeklyGoalMin: 300 },
+    });
+    const code = created.data.snapshot.room.code;
+    await reqJson('/api/rooms/join', { method: 'POST', token: b.token, body: { code } });
+
+    // 自互动与全队 nudge 均返回 400
+    const selfInteract = await reqJson(`/api/rooms/${code}/interact`, {
+      method: 'POST',
+      token: a.token,
+      body: { toUserId: a.user.id, kind: 'cheer' },
+    });
+    assert.equal(selfInteract.status, 400);
+    const broadcastNudge = await reqJson(`/api/rooms/${code}/interact`, {
+      method: 'POST',
+      token: a.token,
+      body: { kind: 'nudge' },
+    });
+    assert.equal(broadcastNudge.status, 400);
+
+    // 共享模板后，乙离队再删除模板应返 403
+    const tplRes = await reqJson(`/api/rooms/${code}/templates`, {
+      method: 'POST',
+      token: b.token,
+      body: {
+        name: '归属测试模板',
+        category: '测试',
+        items: [{ title: '任务A', subjectId: 'other', estimatedMinutes: 25 }],
+      },
+    });
+    const tplId = tplRes.data.template.id;
+
+    // 甲（队长）处于双人强锁专注中：甲退队、甲踢唯一队友乙均应返 409
+    await reqJson('/api/presence', {
+      method: 'POST',
+      token: a.token,
+      body: { status: 'focusing', taskTitle: '锁机任务', forceLock: true, forceLockEnabled: true },
+    });
+    const kickLocked = await reqJson(`/api/rooms/${code}/kick`, {
+      method: 'POST',
+      token: a.token,
+      body: { userId: b.user.id },
+    });
+    assert.equal(kickLocked.status, 409);
+    const leaveLocked = await reqJson(`/api/rooms/${code}/leave`, {
+      method: 'POST',
+      token: a.token,
+    });
+    assert.equal(leaveLocked.status, 409);
+
+    // 解除锁机后正常校验空 sessionId 400、非 pending 撤回 409、离队删模板/撤回 403
+    await reqJson('/api/presence', {
+      method: 'POST',
+      token: a.token,
+      body: { status: 'idle', forceLock: false },
+    });
+    const emptySess = await reqJson(`/api/rooms/${code}/unlock-requests`, {
+      method: 'POST',
+      token: b.token,
+      body: { targetUserId: a.user.id, action: 'pause', sessionId: '   ' },
+    });
+    assert.equal(emptySess.status, 400);
+
+    const ulr = await reqJson(`/api/rooms/${code}/unlock-requests`, {
+      method: 'POST',
+      token: b.token,
+      body: { targetUserId: a.user.id, action: 'pause', sessionId: 'ses_cancel' },
+    });
+    const ulrId = ulr.data.request.id;
+    const cancelOk = await reqJson(`/api/rooms/${code}/unlock-requests/${ulrId}/cancel`, {
+      method: 'POST',
+      token: b.token,
+    });
+    assert.equal(cancelOk.status, 200);
+    const cancelAgain = await reqJson(`/api/rooms/${code}/unlock-requests/${ulrId}/cancel`, {
+      method: 'POST',
+      token: b.token,
+    });
+    assert.equal(cancelAgain.status, 409);
+
+    // 乙离队后无权删模板与撤回解锁申请
+    const leaveB = await reqJson(`/api/rooms/${code}/leave`, { method: 'POST', token: b.token });
+    assert.equal(leaveB.status, 200);
+    const delTplOut = await reqJson(`/api/rooms/${code}/templates/${tplId}`, {
+      method: 'DELETE',
+      token: b.token,
+    });
+    assert.equal(delTplOut.status, 403);
+    const cancelOut = await reqJson(`/api/rooms/${code}/unlock-requests/${ulrId}/cancel`, {
+      method: 'POST',
+      token: b.token,
+    });
+    assert.equal(cancelOut.status, 403);
+
+    // 仅剩 1 人时即使仍标记 forceLock 也允许自由退出
+    await reqJson('/api/presence', {
+      method: 'POST',
+      token: a.token,
+      body: { status: 'focusing', taskTitle: '单人退出', forceLock: true },
+    });
+    const leaveSolo = await reqJson(`/api/rooms/${code}/leave`, { method: 'POST', token: a.token });
+    assert.equal(leaveSolo.status, 200);
+    assert.equal(leaveSolo.data.roomDeleted, true);
+
+    // WS 超 16KB 帧应被服务端断开
+    const wsBig = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(a.token)}`);
+    await new Promise((r) => wsBig.once('open', r));
+    const closePromise = new Promise((r) => wsBig.once('close', (codeVal) => r(codeVal)));
+    wsBig.on('error', () => {});
+    wsBig.send('x'.repeat(20 * 1024));
+    const closeCode = await closePromise;
+    assert.equal(closeCode, 1009);
+  });
+
+  it('默认 10 秒解锁申请冷却、可选 ACCESS_KEY 403 与 IP 限流 429 正常生效', async () => {
+    const guarded = createMultiplayerServer({
+      host: '127.0.0.1',
+      port: 0,
+      dbPath: ':memory:',
+      accessKey: 'secret-123',
+      rateLimit: {
+        rules: {
+          register: { limit: 4, windowMs: 60_000 },
+          roomWrite: { limit: 20, windowMs: 60_000 },
+          general: { limit: 60, windowMs: 60_000 },
+        },
+      },
+    });
+    const info = await guarded.start();
+    const gUrl = `http://127.0.0.1:${info.port}`;
+    try {
+      const gReq = async (path, { method = 'GET', token, accessKey, body } = {}) => {
+        const headers = { 'Content-Type': 'application/json' };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        if (accessKey) headers['X-Access-Key'] = accessKey;
+        const res = await fetch(`${gUrl}${path}`, {
+          method,
+          headers,
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        });
+        return { status: res.status, data: await res.json() };
+      };
+
+      // ACCESS_KEY 缺/错返 403
+      assert.equal((await gReq('/api/auth/register', { method: 'POST', body: { nickname: '无密' } })).status, 403);
+      assert.equal(
+        (await gReq('/api/auth/register', { method: 'POST', accessKey: 'wrong', body: { nickname: '错密' } })).status,
+        403,
+      );
+
+      // 前 2 次 403 + 2 次 201 恰好填满 register 桶（limit=4），第 5 次应触发 IP 限流 429
+      const u1 = await gReq('/api/auth/register', {
+        method: 'POST',
+        accessKey: 'secret-123',
+        body: { nickname: '用户1' },
+      });
+      const u2 = await gReq('/api/auth/register', {
+        method: 'POST',
+        accessKey: 'secret-123',
+        body: { nickname: '用户2' },
+      });
+      assert.equal(u1.status, 201);
+      assert.equal(u2.status, 201);
+      const u3 = await gReq('/api/auth/register', {
+        method: 'POST',
+        accessKey: 'secret-123',
+        body: { nickname: '用户3' },
+      });
+      assert.equal(u3.status, 429);
+
+      // 解锁申请 10 秒冷却 429
+      const room = await gReq('/api/rooms', {
+        method: 'POST',
+        token: u1.data.token,
+        accessKey: 'secret-123',
+        body: { name: '冷却测试房', maxMembers: 2 },
+      });
+      assert.equal(room.status, 201);
+      const code = room.data.snapshot.room.code;
+      const joined = await gReq('/api/rooms/join', {
+        method: 'POST',
+        token: u2.data.token,
+        accessKey: 'secret-123',
+        body: { code },
+      });
+      assert.equal(joined.status, 200);
+
+      const first = await gReq(`/api/rooms/${code}/unlock-requests`, {
+        method: 'POST',
+        token: u1.data.token,
+        body: { targetUserId: u2.data.user.id, action: 'pause', sessionId: 'ses_cool_1' },
+      });
+      assert.equal(first.status, 201);
+      const second = await gReq(`/api/rooms/${code}/unlock-requests`, {
+        method: 'POST',
+        token: u1.data.token,
+        body: { targetUserId: u2.data.user.id, action: 'abandon', sessionId: 'ses_cool_1' },
+      });
+      assert.equal(second.status, 429);
+      assert.ok(second.data.retryAfterSec >= 1);
+    } finally {
+      await guarded.close();
+    }
   });
 });

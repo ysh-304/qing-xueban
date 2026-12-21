@@ -194,6 +194,18 @@ public class FocusGuardConfig {
         return c;
     }
 
+    public static boolean hasActiveState(Context ctx) {
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        return prefs.getBoolean(KEY_ACTIVE_GUARD, false);
+    }
+
+    public static void updatePersistedCoopLock(Context ctx, boolean required) {
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_ACTIVE_GUARD, false)) {
+            prefs.edit().putBoolean(KEY_ACTIVE_COOP_LOCK, required).apply();
+        }
+    }
+
     public static void clearActiveState(Context ctx) {
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         prefs.edit().putBoolean(KEY_ACTIVE_GUARD, false).apply();
@@ -211,11 +223,25 @@ public class FocusGuardConfig {
     }
 
     public boolean isPackageAllowed(String pkg) {
+        return isPackageAllowed(pkg, "");
+    }
+
+    public boolean isPackageAllowed(String pkg, String className) {
         if (pkg == null || pkg.isEmpty()) return false;
         if (allowedPackages.contains(pkg)) return true;
-        // Google Gemini 部分界面或语音交互会落入宿主 Google App
-        return "com.google.android.googlequicksearchbox".equals(pkg)
-            && allowedPackages.contains("com.google.android.apps.bard");
+        // 仅放行 Google App 中属于 Gemini/语音助手的 Activity，避免连带放行 Discover/网页搜索
+        if ("com.google.android.googlequicksearchbox".equals(pkg)
+            && allowedPackages.contains("com.google.android.apps.bard")) {
+            if (className == null || className.trim().isEmpty()) return true;
+            String lower = className.toLowerCase(java.util.Locale.US);
+            return lower.contains("assistant")
+                || lower.contains("robin")
+                || lower.contains("bard")
+                || lower.contains("opa")
+                || lower.contains("voice")
+                || lower.contains("gemini");
+        }
+        return false;
     }
 
     public String getAllowedAppLabel(String pkg) {

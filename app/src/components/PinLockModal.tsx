@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Delete, LockKeyhole } from 'lucide-react';
+import { LockKeyhole } from 'lucide-react';
 import { ModalShell } from './ModalShell';
+import { NumericPinPad, usePinCooldown } from './NumericPinPad';
 import { validateCustomPin, verifyLockPin } from '../utils/focusGuard';
 import { triggerHaptic } from '../utils/feedback';
 import { DEFAULT_LOCK_MOTTO } from '../db/defaults';
@@ -12,6 +13,7 @@ interface PinLockModalProps {
   pinMode?: 'custom' | 'random';
   lockMotto?: string;
   actionLabel?: string;
+  cooldownKey?: string;
   onClose: () => void;
   onSuccess: (pin: string) => void;
 }
@@ -23,6 +25,7 @@ export function PinLockModal({
   pinMode = 'custom',
   lockMotto,
   actionLabel = '继续操作',
+  cooldownKey = 'pin_verify',
   onClose,
   onSuccess,
 }: PinLockModalProps) {
@@ -30,6 +33,7 @@ export function PinLockModal({
   const [firstPin, setFirstPin] = useState('');
   const [input, setInput] = useState('');
   const [error, setError] = useState('');
+  const cooldown = usePinCooldown(cooldownKey);
 
   useEffect(() => {
     if (open) {
@@ -39,12 +43,6 @@ export function PinLockModal({
       setError('');
     }
   }, [open, mode]);
-
-  const appendDigit = (digit: string) => {
-    if (input.length >= 6) return;
-    setInput((prev) => prev + digit);
-    setError('');
-  };
 
   const handleConfirm = () => {
     if (mode === 'setup') {
@@ -71,13 +69,23 @@ export function PinLockModal({
       return;
     }
 
-    // verify 模式：纯密码比对，零生物识别
-    if (!verifyLockPin(input, expectedPin)) {
-      setError('密码错误，请手动重新输入（不支持指纹/面容）');
-      setInput('');
-      triggerHaptic(true, 120);
+    if (cooldown.isCoolingDown) {
+      setError(`输错次数过多，请 ${cooldown.coolingSec} 秒后再试`);
       return;
     }
+
+    // verify 模式：纯密码比对，零生物识别 + 3 次错误 15 秒冷却
+    if (!verifyLockPin(input, expectedPin)) {
+      const res = cooldown.recordFailure();
+      setInput('');
+      setError(
+        res.locked
+          ? `输错过多，请 ${res.cooldownSec} 秒后再试`
+          : `密码错误，还剩 ${res.leftTries} 次机会（不支持指纹/面容）`,
+      );
+      return;
+    }
+    cooldown.resetFailures();
     onSuccess(input);
   };
 
@@ -87,6 +95,11 @@ export function PinLockModal({
         ? '设置专注强制锁屏密码'
         : '再次输入以确认密码'
       : '输入纯数字密码验证';
+
+  const displayError =
+    mode === 'verify' && cooldown.isCoolingDown
+      ? `输错过多，请 ${cooldown.coolingSec} 秒后再试`
+      : error;
 
   return (
     <ModalShell open={open} onClose={onClose} title={title} maxWidthClass="max-w-sm">
@@ -123,67 +136,16 @@ export function PinLockModal({
           </div>
         </div>
 
-        {/* 密码圆点展示 */}
-        <div className="flex h-14 items-center justify-center gap-3 rounded-2xl bg-slate-100 px-4 dark:bg-slate-800">
-          {Array.from({ length: Math.max(4, Math.min(6, mode === 'verify' && expectedPin ? expectedPin.length : 6)) }).map(
-            (_, idx) => {
-              const filled = idx < input.length;
-              return (
-                <span
-                  key={idx}
-                  className={`h-3.5 w-3.5 rounded-full transition ${
-                    filled
-                      ? 'scale-110 bg-blue-700 dark:bg-sky-400'
-                      : 'border-2 border-slate-300 dark:border-slate-600'
-                  }`}
-                />
-              );
-            },
-          )}
-        </div>
-
-        <div className="min-h-[18px] text-center text-xs font-medium text-rose-600 dark:text-rose-400">
-          {error}
-        </div>
-
-        {/* 纯数字 3×4 大按钮键盘 */}
-        <div className="grid grid-cols-3 gap-2">
-          {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
-            <button
-              key={d}
-              type="button"
-              onClick={() => appendDigit(d)}
-              className="flex h-13 items-center justify-center rounded-2xl border border-slate-200 bg-slate-50 text-xl font-bold text-slate-900 transition active:scale-95 active:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-            >
-              {d}
-            </button>
-          ))}
-          <button
-            type="button"
-            onClick={() => {
-              setInput('');
-              setError('');
-            }}
-            className="flex h-13 items-center justify-center rounded-2xl border border-slate-200 bg-slate-100 text-xs font-semibold text-slate-600 active:scale-95 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300"
-          >
-            清空
-          </button>
-          <button
-            type="button"
-            onClick={() => appendDigit('0')}
-            className="flex h-13 items-center justify-center rounded-2xl border border-slate-200 bg-slate-50 text-xl font-bold text-slate-900 transition active:scale-95 active:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-          >
-            0
-          </button>
-          <button
-            type="button"
-            onClick={() => setInput((prev) => prev.slice(0, -1))}
-            className="flex h-13 items-center justify-center rounded-2xl border border-slate-200 bg-slate-100 text-slate-600 active:scale-95 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300"
-            aria-label="退格"
-          >
-            <Delete className="h-5 w-5" />
-          </button>
-        </div>
+        <NumericPinPad
+          value={input}
+          dotCount={mode === 'verify' && expectedPin ? expectedPin.length : 6}
+          errorText={displayError}
+          disabled={mode === 'verify' && cooldown.isCoolingDown}
+          onChange={(next) => {
+            setInput(next);
+            if (!cooldown.isCoolingDown) setError('');
+          }}
+        />
 
         <div className="grid grid-cols-2 gap-2.5 pt-1">
           <button
@@ -195,8 +157,9 @@ export function PinLockModal({
           </button>
           <button
             type="button"
+            disabled={mode === 'verify' && cooldown.isCoolingDown}
             onClick={handleConfirm}
-            className="rounded-2xl bg-blue-700 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 active:scale-[0.99]"
+            className="rounded-2xl bg-blue-700 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 active:scale-[0.99] disabled:opacity-50"
           >
             {mode === 'setup' ? (step === 'first' ? '下一步' : '确认密码') : '确认解锁'}
           </button>

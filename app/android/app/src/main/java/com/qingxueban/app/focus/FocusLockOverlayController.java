@@ -50,6 +50,7 @@ public class FocusLockOverlayController {
     private final Handler cooldownHandler = new Handler(Looper.getMainLooper());
     private int pinFailCount = 0;
     private long pinCooldownUntilElapsedMs = 0L;
+    private String cooldownSessionId = "";
     private final Runnable cooldownTick = new Runnable() {
         @Override
         public void run() {
@@ -108,6 +109,16 @@ public class FocusLockOverlayController {
         }
     }
 
+    public void resetCooldownForSession(String sessionId) {
+        String nextId = sessionId == null ? "" : sessionId;
+        if (!nextId.equals(cooldownSessionId)) {
+            cooldownSessionId = nextId;
+            cooldownHandler.removeCallbacksAndMessages(null);
+            pinFailCount = 0;
+            pinCooldownUntilElapsedMs = 0L;
+        }
+    }
+
     public boolean show(FocusGuardConfig config, String remainText) {
         if (overlayRoot != null) {
             updateCountdown(remainText);
@@ -117,6 +128,7 @@ public class FocusLockOverlayController {
             Log.w(TAG, "悬浮窗服务不可用或未授悬浮窗权限");
             return false;
         }
+        resetCooldownForSession(config.sessionId);
         this.activeConfig = config;
 
         try {
@@ -139,11 +151,12 @@ public class FocusLockOverlayController {
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
 
+            // 隐藏顶部状态栏防下拉关闭权限；严禁添加 FLAG_KEEP_SCREEN_ON
             WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
                 type,
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_FULLSCREEN,
                 PixelFormat.TRANSLUCENT
             );
             params.gravity = Gravity.CENTER;
@@ -157,15 +170,14 @@ public class FocusLockOverlayController {
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "弹出全屏锁屏遮罩失败", t);
-            overlayRoot = null;
+            clearViewRefs();
             return false;
         }
     }
 
     public void hide() {
+        // 不在此清零 pinFailCount 与 pinCooldownUntilElapsedMs，防止返回 App 再切出绕过 15 秒冷却
         cooldownHandler.removeCallbacksAndMessages(null);
-        pinFailCount = 0;
-        pinCooldownUntilElapsedMs = 0L;
         if (overlayRoot != null && windowManager != null) {
             try {
                 windowManager.removeView(overlayRoot);
@@ -173,6 +185,10 @@ public class FocusLockOverlayController {
                 Log.w(TAG, "移除锁屏遮罩异常", t);
             }
         }
+        clearViewRefs();
+    }
+
+    private void clearViewRefs() {
         overlayRoot = null;
         countdownText = null;
         ruleHintText = null;
@@ -220,10 +236,14 @@ public class FocusLockOverlayController {
                     return;
                 }
                 pinInput.setLength(0);
-                pinError.setText("");
+                if (pinError != null) pinError.setText("");
                 refreshPinDisplay();
                 mainPanel.setVisibility(View.GONE);
                 pinPanel.setVisibility(View.VISIBLE);
+                if (isPinCoolingDown()) {
+                    cooldownHandler.removeCallbacks(cooldownTick);
+                    cooldownTick.run();
+                }
             });
         }
         content.findViewById(R.id.lock_pin_cancel).setOnClickListener(v -> {
@@ -312,11 +332,15 @@ public class FocusLockOverlayController {
     private void verifyPin() {
         if (activeConfig == null || isPinCoolingDown()) return;
         String entered = pinInput.toString();
-        if (activeConfig.lockPin.isEmpty() || activeConfig.lockPin.equals(entered)) {
+        if (!activeConfig.lockPin.isEmpty() && activeConfig.lockPin.equals(entered)) {
             cooldownHandler.removeCallbacksAndMessages(null);
             pinFailCount = 0;
             pinCooldownUntilElapsedMs = 0L;
             listener.onUnlockedByPin();
+            return;
+        }
+        if (activeConfig.lockPin.isEmpty()) {
+            if (pinError != null) pinError.setText("未配置锁机密码，请返回轻学伴或等待计时结束");
             return;
         }
         pinInput.setLength(0);

@@ -138,4 +138,5 @@ export type WsServerMessage =
   | { type: 'interaction'; interaction: RoomInteraction }
   | { type: 'unlock_request'; request: UnlockRequest }
   | { type: 'unlock_resolved'; request: UnlockRequest }
+  | { type: 'unlock_sync'; requests: UnlockRequest[] }
   | { type: 'kicked'; roomCode: string };

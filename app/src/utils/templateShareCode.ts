@@ -40,18 +40,29 @@ export function encodeTemplateShareCode(
   },
   authorLabel?: string,
 ): string {
-  const payload = {
-    v: 1,
-    n: template.name.trim().slice(0, 30),
-    c: template.category.trim().slice(0, 16) || '日常自习',
-    d: (template.description || '').trim().slice(0, 100) || undefined,
-    a: authorLabel?.trim().slice(0, 16) || undefined,
-    i: template.items.slice(0, MAX_SHARE_ITEMS).map((it) => ({
+  const cleanName = template.name.trim().slice(0, 30);
+  if (!cleanName) {
+    throw new Error('模板名称不能为空，无法生成分享口令');
+  }
+  const cleanItems = template.items
+    .map((it) => ({
       t: it.title.trim().slice(0, 40),
       s: it.subjectId?.trim().slice(0, 32) || 'other',
       m: Math.min(240, Math.max(5, Math.round(Number(it.estimatedMinutes) || 25))),
       p: it.microStep?.trim().slice(0, 60) || undefined,
-    })),
+    }))
+    .filter((it) => Boolean(it.t))
+    .slice(0, MAX_SHARE_ITEMS);
+  if (cleanItems.length === 0) {
+    throw new Error('模板至少需要包含 1 条有效任务才能生成分享口令');
+  }
+  const payload = {
+    v: 1,
+    n: cleanName,
+    c: template.category.trim().slice(0, 16) || '日常自习',
+    d: (template.description || '').trim().slice(0, 100) || undefined,
+    a: authorLabel?.trim().slice(0, 16) || undefined,
+    i: cleanItems,
   };
   const jsonBytes = new TextEncoder().encode(JSON.stringify(payload));
   return `${TEMPLATE_SHARE_PREFIX}${bytesToBase64Url(jsonBytes)}`;
@@ -59,7 +70,10 @@ export function encodeTemplateShareCode(
 
 /** 从粘贴文本中提取并解析学习计划模板口令 */
 export function decodeTemplateShareCode(rawText: string): SharedTemplateDraft {
-  const match = rawText.match(/QXB-TPL-1:([A-Za-z0-9_-]+)/);
+  if (rawText.length > 16384) {
+    throw new Error('输入内容过长，请仅粘贴模板口令');
+  }
+  const match = rawText.match(/(?:^|[^A-Za-z0-9_-])QXB-TPL-1:([A-Za-z0-9_-]{1,16384})(?![A-Za-z0-9_-])/);
   if (!match) {
     throw new Error('未识别到有效的轻学伴模板口令（应以 QXB-TPL-1: 开头）');
   }

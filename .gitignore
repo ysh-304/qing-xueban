@@ -4,6 +4,18 @@ app/node_modules/
 app/dist/
 *.log
 
+# 本地环境变量与工具链配置（保留公开示例 .env.example）
+.env
+.env.*
+!.env.example
+app/.npmrc
+
+# 服务端运行时数据库
+server/data/
+*.db
+*.db-wal
+*.db-shm
+
 # Android 构建缓存与本地配置
 app/android/.gradle/
 app/android/build/
@@ -11,19 +23,29 @@ app/android/app/build/
 app/android/capacitor-cordova-android-plugins/
 app/android/local.properties
 app/android/app/src/main/assets/public/
+app/android/app/src/main/assets/capacitor.config.json
+app/android/app/src/main/assets/capacitor.plugins.json
 
-# 敏感签名证书（严禁上传至公开仓库）
+# 敏感签名证书与凭证（严禁上传至公开仓库）
 app/android/keystore/
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.pk8
+*.dpapi
 keystore.properties
 
 # 发布包请通过 GitHub Releases 下载
 安装包/*.apk
 *.apk
 
-# 仅限本机使用的打包与发布脚本
+# 仅限本机使用的脚本与交接规则文档
 *.ps1
+AGENTS.md
+轻学伴-开发交接文档.md
 
 # 系统文件
 .DS_Store

@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Clock, ShieldAlert } from 'lucide-react';
 import { useAppData } from '../context/AppDataContext';
-import { useFocus } from '../context/FocusContext';
+import { useFocus, useFocusClock } from '../context/FocusContext';
 import { useMultiplayer } from '../context/MultiplayerContext';
 import { useFocusGuardControls } from '../hooks/useFocusGuardControls';
 import { FocusTimerCard } from '../components/focus/FocusTimerCard';
@@ -26,14 +26,16 @@ export function FocusPage() {
   const { todayKey, subjectMap, tasks, settings, updateSettings, toast } = useAppData();
   const {
     active,
-    nowMs,
     startFocus,
     togglePause,
     finishNow,
     openAbandonModal,
     coopUnlockTriggerSeq,
     clearCoopUnlockTrigger,
+    guardedActionRequest,
+    clearGuardedActionRequest,
   } = useFocus();
+  const nowMs = useFocusClock();
   const mp = useMultiplayer();
   const guard = useFocusGuardControls();
 
@@ -53,6 +55,29 @@ export function FocusPage() {
   const [coopUnlockOpen, setCoopUnlockOpen] = useState<boolean>(false);
   const [coopUnlockAction, setCoopUnlockAction] = useState<'pause' | 'finish' | 'abandon'>('abandon');
 
+  const guardAction = useCallback(
+    (action: 'pause' | 'finish' | 'abandon') => {
+      // 暂停态点击「继续专注」无需重新验证密码或惊动队友
+      if (action === 'pause' && active && !active.isRunning) {
+        togglePause();
+        return;
+      }
+      if (active?.forceLock && active.phase === 'focus') {
+        if (active.coopLockRequired && mp.coopLockAvailable && mp.snapshot && mp.user) {
+          setCoopUnlockAction(action);
+          setCoopUnlockOpen(true);
+          return;
+        }
+        setPendingAction(action);
+        return;
+      }
+      if (action === 'pause') togglePause();
+      else if (action === 'finish') finishNow();
+      else openAbandonModal();
+    },
+    [active, finishNow, mp.coopLockAvailable, mp.snapshot, mp.user, openAbandonModal, togglePause],
+  );
+
   // 原生锁屏遮罩拉起联锁解锁流程
   useEffect(() => {
     if (coopUnlockTriggerSeq <= 0 || !active?.coopLockRequired) return;
@@ -61,17 +86,21 @@ export function FocusPage() {
     setCoopUnlockOpen(true);
   }, [active?.coopLockRequired, clearCoopUnlockTrigger, coopUnlockTriggerSeq]);
 
-  // 收到指定队友批准结果时自动执行对应动作（暂停 / 提前结算 / 放弃）
+  // 顶部悬浮胶囊跨页触发锁机校验
   useEffect(() => {
-    const approved = mp.approvedUnlockRequest;
-    if (!approved || !active || approved.sessionId !== active.sessionId) return;
-    mp.consumeApprovedUnlock(approved.id);
-    setCoopUnlockOpen(false);
-    setPendingAction(null);
-    if (approved.action === 'pause') togglePause();
-    else if (approved.action === 'finish') finishNow();
-    else openAbandonModal();
-  }, [active, finishNow, mp, openAbandonModal, togglePause]);
+    if (!guardedActionRequest) return;
+    const req = guardedActionRequest;
+    clearGuardedActionRequest();
+    guardAction(req.action);
+  }, [clearGuardedActionRequest, guardAction, guardedActionRequest]);
+
+  // 审批生效消费已上移至 AppShell，本页仅负责关闭相关弹窗
+  useEffect(() => {
+    if (mp.approvedUnlockRequest && active && mp.approvedUnlockRequest.sessionId === active.sessionId) {
+      setCoopUnlockOpen(false);
+      setPendingAction(null);
+    }
+  }, [active, mp.approvedUnlockRequest]);
 
   const todayTasks = useMemo(
     () => tasks.filter((t) => t.dateKey === todayKey && !t.completed),
@@ -120,21 +149,6 @@ export function FocusPage() {
       forceLock: canApplyForceLock,
       coopLockRequired: Boolean(canApplyForceLock && mp.coopLockAvailable),
     });
-  };
-
-  const guardAction = (action: 'pause' | 'finish' | 'abandon') => {
-    if (active?.forceLock && active.phase === 'focus') {
-      if (active.coopLockRequired && mp.coopLockAvailable && mp.snapshot && mp.user) {
-        setCoopUnlockAction(action);
-        setCoopUnlockOpen(true);
-        return;
-      }
-      setPendingAction(action);
-      return;
-    }
-    if (action === 'pause') togglePause();
-    else if (action === 'finish') finishNow();
-    else openAbandonModal();
   };
 
   return (
@@ -288,6 +302,7 @@ export function FocusPage() {
         expectedPin={active?.activeLockPin ?? ''}
         pinMode={active?.activeLockPinMode ?? 'custom'}
         lockMotto={active?.lockMotto ?? guard.lockMotto}
+        cooldownKey={`focus_${active?.sessionId ?? 'verify'}`}
         actionLabel={
           pendingAction === 'pause'
             ? '暂停专注'

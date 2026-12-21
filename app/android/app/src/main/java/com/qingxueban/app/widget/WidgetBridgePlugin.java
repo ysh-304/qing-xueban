@@ -11,6 +11,29 @@ import org.json.JSONArray;
 
 @CapacitorPlugin(name = "WidgetBridge")
 public class WidgetBridgePlugin extends Plugin {
+    private static volatile WidgetBridgePlugin sActiveInstance;
+
+    @Override
+    public void load() {
+        super.load();
+        sActiveInstance = this;
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (sActiveInstance == this) sActiveInstance = null;
+        super.handleOnDestroy();
+    }
+
+    /** 主动通知前端有新的小组件快捷启动动作，消除 onNewIntent 与 appStateChange 竞态 */
+    public static void notifyLaunchAction(String actionType) {
+        WidgetBridgePlugin inst = sActiveInstance;
+        if (inst == null || actionType == null || actionType.isEmpty()) return;
+        JSObject data = new JSObject();
+        data.put("type", actionType);
+        data.put("ts", System.currentTimeMillis());
+        inst.notifyListeners("widgetLaunch", data);
+    }
 
     @PluginMethod
     public void syncSnapshot(PluginCall call) {

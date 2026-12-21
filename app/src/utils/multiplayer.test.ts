@@ -11,6 +11,7 @@ import {
   toWebSocketUrl,
 } from './multiplayerApi';
 import { decodeTemplateShareCode, encodeTemplateShareCode } from './templateShareCode';
+import { mergeImportedSettings, sanitizeSettingsForBackup } from './exportImport';
 
 describe('多人共学模式单人默认隔离与工具函数', () => {
   it('默认设置必须关闭多人模式，确保 100% 保持单人离线行为', () => {
@@ -41,6 +42,23 @@ describe('多人共学模式单人默认隔离与工具函数', () => {
 
     expect(() => decodeTemplateShareCode('无效文本')).toThrow();
     expect(() => decodeTemplateShareCode('QXB-TPL-1:###损坏###')).toThrow();
+    // 边界正则：非独立前缀（如 XXQXB-TPL-1:...）不应被误匹配
+    expect(() => decodeTemplateShareCode(`XX${code}`)).toThrow();
+    // 空标题条目应被过滤
+    const mixedCode = encodeTemplateShareCode(
+      {
+        name: '过滤空标题测试',
+        category: '测试',
+        items: [
+          { title: '   ', subjectId: 'other', estimatedMinutes: 15 },
+          { title: '有效任务', subjectId: 'math', estimatedMinutes: 30 },
+        ],
+      },
+      '测试员',
+    );
+    const filteredParsed = decodeTemplateShareCode(mixedCode);
+    expect(filteredParsed.items).toHaveLength(1);
+    expect(filteredParsed.items[0].title).toBe('有效任务');
   });
 
   it('服务器地址规范化与 WebSocket URL 转换正确', () => {
@@ -182,5 +200,40 @@ describe('多人共学模式单人默认隔离与工具函数', () => {
       'http://custom.local:3780',
     );
     expect(resolveInitialServerUrl('', '')).toBe('');
+  });
+
+  it('ISO 周键跨夏令时窗口保持一致', () => {
+    expect(getIsoWeekKey('2026-03-08')).toBe('2026-W10');
+    expect(getIsoWeekKey('2026-03-09')).toBe('2026-W11');
+    expect(getIsoWeekKey('2026-11-01')).toBe('2026-W44');
+    expect(getIsoWeekKey('2026-11-02')).toBe('2026-W45');
+  });
+
+  it('备份脱敏剥离 Token 与 PIN，合并导入保留本机凭证', () => {
+    const existing = {
+      ...createDefaultSettings(),
+      dailyGoalMin: 120,
+      multiplayerEnabled: true,
+      multiplayerServerUrl: 'https://mp.example.com',
+      multiplayerRoomCode: 'ABC234',
+      multiplayerToken: 'secret-token-xyz',
+      focusLockPin: '246810',
+    };
+    const sanitized = sanitizeSettingsForBackup(existing);
+    expect(sanitized.multiplayerToken).toBe('');
+    expect(sanitized.focusLockPin).toBe('');
+    expect(sanitized.dailyGoalMin).toBe(120);
+
+    const merged = mergeImportedSettings(existing, {
+      dailyGoalMin: 180,
+      multiplayerToken: '',
+      focusLockPin: '',
+    });
+    expect(merged.dailyGoalMin).toBe(180);
+    expect(merged.multiplayerToken).toBe('secret-token-xyz');
+    expect(merged.focusLockPin).toBe('246810');
+    expect(merged.multiplayerServerUrl).toBe('https://mp.example.com');
+    expect(merged.multiplayerRoomCode).toBe('ABC234');
+    expect(merged.multiplayerEnabled).toBe(true);
   });
 });

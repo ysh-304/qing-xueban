@@ -1,7 +1,7 @@
-import { useEffect } from 'react';
+import { Suspense, lazy, useEffect } from 'react';
 import { Loader2 } from 'lucide-react';
 import { AppDataProvider, useAppData } from './context/AppDataContext';
-import { FocusProvider } from './context/FocusContext';
+import { FocusProvider, useFocus } from './context/FocusContext';
 import { MultiplayerProvider, useMultiplayer } from './context/MultiplayerContext';
 import { BottomNav } from './components/BottomNav';
 import { FloatingFocusPill } from './components/FloatingFocusPill';
@@ -11,12 +11,29 @@ import { CoopApprovalBanner } from './components/multiplayer/CoopApprovalBanner'
 import { useAppUpdater } from './hooks/useAppUpdater';
 import { TodayPage } from './pages/TodayPage';
 import { FocusPage } from './pages/FocusPage';
-import { MultiplayerPage } from './pages/MultiplayerPage';
-import { ReviewPage } from './pages/ReviewPage';
-import { ProfilePage } from './pages/ProfilePage';
+
+const MultiplayerPage = lazy(() =>
+  import('./pages/MultiplayerPage').then((m) => ({ default: m.MultiplayerPage })),
+);
+const ReviewPage = lazy(() =>
+  import('./pages/ReviewPage').then((m) => ({ default: m.ReviewPage })),
+);
+const ProfilePage = lazy(() =>
+  import('./pages/ProfilePage').then((m) => ({ default: m.ProfilePage })),
+);
+
+function PageLoadingFallback() {
+  return (
+    <div className="flex min-h-[45vh] flex-col items-center justify-center gap-2 text-slate-500 dark:text-slate-400">
+      <Loader2 className="h-6 w-6 animate-spin text-blue-700 dark:text-sky-400" />
+      <p className="text-xs font-medium">正在按需加载页面…</p>
+    </div>
+  );
+}
 
 function AppShell() {
   const { ready, activeTab, setActiveTab, settings, toast } = useAppData();
+  const { active, togglePause, finishNow, openAbandonModal, unlockActiveByApproval } = useFocus();
   const mp = useMultiplayer();
   const updater = useAppUpdater(toast);
   const mpEnabled = Boolean(settings.multiplayerEnabled);
@@ -26,6 +43,32 @@ function AppShell() {
       setActiveTab('profile');
     }
   }, [activeTab, mpEnabled, setActiveTab]);
+
+  // 全局消费队友审批通过结果：无论用户当前位于哪个 Tab 均即时生效
+  useEffect(() => {
+    const approved = mp.approvedUnlockRequest;
+    if (!approved || !active || approved.sessionId !== active.sessionId) return;
+    mp.consumeApprovedUnlock(approved.id);
+    if (approved.action === 'pause') {
+      if (active.isRunning) togglePause();
+      setActiveTab('focus');
+    } else if (approved.action === 'finish') {
+      finishNow();
+    } else {
+      unlockActiveByApproval();
+      setActiveTab('focus');
+      openAbandonModal();
+    }
+  }, [
+    active,
+    finishNow,
+    mp.approvedUnlockRequest,
+    mp.consumeApprovedUnlock,
+    openAbandonModal,
+    setActiveTab,
+    togglePause,
+    unlockActiveByApproval,
+  ]);
 
   if (!ready) {
     return (
@@ -43,17 +86,27 @@ function AppShell() {
       <main className="mx-auto max-w-2xl px-4 pb-24 pt-3">
         {activeTab === 'today' && <TodayPage />}
         {activeTab === 'focus' && <FocusPage />}
-        {activeTab === 'multiplayer' && mpEnabled && <MultiplayerPage />}
-        {activeTab === 'review' && <ReviewPage />}
+        {activeTab === 'multiplayer' && mpEnabled && (
+          <Suspense fallback={<PageLoadingFallback />}>
+            <MultiplayerPage />
+          </Suspense>
+        )}
+        {activeTab === 'review' && (
+          <Suspense fallback={<PageLoadingFallback />}>
+            <ReviewPage />
+          </Suspense>
+        )}
         {activeTab === 'profile' && (
-          <ProfilePage
-            autoUpdateEnabled={updater.autoUpdateEnabled}
-            onToggleAutoUpdate={updater.toggleAutoUpdate}
-            checkingUpdate={updater.checkingUpdate}
-            latestRelease={updater.latestRelease}
-            onCheckUpdate={() => void updater.manualCheckUpdate()}
-            onOpenUpdaterPanel={() => void updater.openUpdaterPanel()}
-          />
+          <Suspense fallback={<PageLoadingFallback />}>
+            <ProfilePage
+              autoUpdateEnabled={updater.autoUpdateEnabled}
+              onToggleAutoUpdate={updater.toggleAutoUpdate}
+              checkingUpdate={updater.checkingUpdate}
+              latestRelease={updater.latestRelease}
+              onCheckUpdate={() => void updater.manualCheckUpdate()}
+              onOpenUpdaterPanel={() => void updater.openUpdaterPanel()}
+            />
+          </Suspense>
         )}
       </main>
       <BottomNav

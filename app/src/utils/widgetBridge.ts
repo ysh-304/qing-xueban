@@ -43,9 +43,14 @@ interface WidgetBridgeNative {
     pendingToggles?: WidgetPendingToggle[];
     launchAction?: string;
   }>;
+  addListener(
+    eventName: 'widgetLaunch',
+    listenerFunc: (evt: { type?: string; ts?: number }) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
 }
 
 const WidgetBridge = registerPlugin<WidgetBridgeNative>('WidgetBridge');
+const LAUNCH_ACTION_MAX_AGE_MS = 120_000;
 
 export function buildWidgetSnapshot(args: {
   todayKey?: string;
@@ -124,7 +129,10 @@ export async function consumeWidgetPending(): Promise<{
       try {
         const parsed = JSON.parse(res.launchAction) as { type?: string; ts?: number };
         if (parsed.type === 'new_task' || parsed.type === 'micro5' || parsed.type === 'start_focus') {
-          launchAction = { type: parsed.type, ts: parsed.ts ?? Date.now() };
+          const ts = typeof parsed.ts === 'number' ? parsed.ts : Date.now();
+          if (Date.now() - ts <= LAUNCH_ACTION_MAX_AGE_MS) {
+            launchAction = { type: parsed.type, ts };
+          }
         }
       } catch {
         // 忽略无效动作载荷
@@ -134,4 +142,31 @@ export async function consumeWidgetPending(): Promise<{
   } catch {
     return { toggles: [], launchAction: null };
   }
+}
+
+export function subscribeWidgetLaunch(
+  onAction: (action: WidgetLaunchAction) => void,
+): () => void {
+  if (!Capacitor.isNativePlatform()) return () => {};
+  let disposed = false;
+  let handle: { remove: () => Promise<void> } | null = null;
+  void WidgetBridge.addListener('widgetLaunch', (evt) => {
+    if (disposed) return;
+    if (evt?.type === 'new_task' || evt?.type === 'micro5' || evt?.type === 'start_focus') {
+      onAction({ type: evt.type, ts: typeof evt.ts === 'number' ? evt.ts : Date.now() });
+    }
+  })
+    .then((h) => {
+      if (disposed) void h.remove().catch(() => {});
+      else handle = h;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    if (handle) {
+      const h = handle;
+      handle = null;
+      void h.remove().catch(() => {});
+    }
+  };
 }

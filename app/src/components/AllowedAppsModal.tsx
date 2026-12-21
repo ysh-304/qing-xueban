@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import {
   Check,
@@ -83,8 +83,9 @@ export function AllowedAppsModal({
     }
   }, [isNative]);
 
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setDraft(selected);
       setQuery('');
       setCategory('user');
@@ -92,6 +93,7 @@ export function AllowedAppsModal({
         void loadApps();
       }
     }
+    wasOpenRef.current = open;
   }, [open, selected, isNative, loadApps]);
 
   const selectedSet = useMemo(

@@ -13,6 +13,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 public class TodoWidgetService extends RemoteViewsService {
@@ -32,8 +33,8 @@ public class TodoWidgetService extends RemoteViewsService {
 
     private static final class TodoRemoteViewsFactory implements RemoteViewsFactory {
         private final Context context;
-        private final List<TodoItem> items = new ArrayList<>();
-        private boolean isDark = false;
+        private volatile List<TodoItem> items = Collections.emptyList();
+        private volatile boolean isDark = false;
 
         TodoRemoteViewsFactory(Context context) {
             this.context = context;
@@ -50,29 +51,36 @@ public class TodoWidgetService extends RemoteViewsService {
         }
 
         private void reload() {
-            items.clear();
             JSONObject snap = WidgetStorage.getSnapshot(context);
-            if (!WidgetStorage.isSnapshotForToday(snap)) return;
-            isDark = snap.optBoolean("isDark", false);
-            JSONArray arr = snap.optJSONArray("tasks");
-            if (arr == null) return;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                TodoItem it = new TodoItem();
-                it.id = o.optString("id", "");
-                it.title = o.optString("title", "未命名任务");
-                it.subjectName = o.optString("subjectName", "其他");
-                it.subjectColor = o.optString("subjectColor", "#2563EB");
-                it.estimatedMinutes = o.optInt("estimatedMinutes", 25);
-                it.completed = o.optBoolean("completed", false);
-                items.add(it);
+            if (!WidgetStorage.isSnapshotForToday(snap)) {
+                items = Collections.emptyList();
+                return;
             }
+            boolean nextDark = snap.optBoolean("isDark", false);
+            List<TodoItem> nextItems = new ArrayList<>();
+            JSONArray arr = snap.optJSONArray("tasks");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    TodoItem it = new TodoItem();
+                    it.id = o.optString("id", "");
+                    it.title = o.optString("title", "未命名任务");
+                    it.subjectName = o.optString("subjectName", "其他");
+                    String rawColor = o.optString("subjectColor", "#2563EB");
+                    it.subjectColor = rawColor.isEmpty() ? "#2563EB" : rawColor;
+                    it.estimatedMinutes = o.optInt("estimatedMinutes", 25);
+                    it.completed = o.optBoolean("completed", false);
+                    nextItems.add(it);
+                }
+            }
+            isDark = nextDark;
+            items = Collections.unmodifiableList(nextItems);
         }
 
         @Override
         public void onDestroy() {
-            items.clear();
+            items = Collections.emptyList();
         }
 
         @Override
@@ -82,8 +90,10 @@ public class TodoWidgetService extends RemoteViewsService {
 
         @Override
         public RemoteViews getViewAt(int position) {
-            if (position < 0 || position >= items.size()) return null;
-            TodoItem it = items.get(position);
+            List<TodoItem> snapshot = items;
+            if (position < 0 || position >= snapshot.size()) return null;
+            TodoItem it = snapshot.get(position);
+            boolean dark = isDark;
             RemoteViews rv = new RemoteViews(context.getPackageName(), R.layout.widget_todo_item);
 
             rv.setTextViewText(R.id.item_title, it.title);
@@ -92,7 +102,7 @@ public class TodoWidgetService extends RemoteViewsService {
             int parsedColor;
             try {
                 parsedColor = Color.parseColor(it.subjectColor);
-            } catch (IllegalArgumentException e) {
+            } catch (Exception e) {
                 parsedColor = Color.parseColor("#2563EB");
             }
             rv.setInt(R.id.item_bar, "setBackgroundColor", it.completed ? Color.parseColor("#94A3B8") : parsedColor);
@@ -103,12 +113,12 @@ public class TodoWidgetService extends RemoteViewsService {
 
             if (it.completed) {
                 rv.setInt(R.id.item_title, "setPaintFlags", Paint.STRIKE_THRU_TEXT_FLAG | Paint.ANTI_ALIAS_FLAG);
-                rv.setTextColor(R.id.item_title, isDark ? Color.parseColor("#64748B") : Color.parseColor("#94A3B8"));
-                rv.setTextColor(R.id.item_meta, isDark ? Color.parseColor("#475569") : Color.parseColor("#94A3B8"));
+                rv.setTextColor(R.id.item_title, dark ? Color.parseColor("#64748B") : Color.parseColor("#94A3B8"));
+                rv.setTextColor(R.id.item_meta, dark ? Color.parseColor("#475569") : Color.parseColor("#94A3B8"));
             } else {
                 rv.setInt(R.id.item_title, "setPaintFlags", Paint.ANTI_ALIAS_FLAG);
-                rv.setTextColor(R.id.item_title, isDark ? Color.parseColor("#F1F5F9") : Color.parseColor("#0F172A"));
-                rv.setTextColor(R.id.item_meta, isDark ? Color.parseColor("#94A3B8") : Color.parseColor("#64748B"));
+                rv.setTextColor(R.id.item_title, dark ? Color.parseColor("#F1F5F9") : Color.parseColor("#0F172A"));
+                rv.setTextColor(R.id.item_meta, dark ? Color.parseColor("#94A3B8") : Color.parseColor("#64748B"));
             }
 
             Intent fillIntent = new Intent();

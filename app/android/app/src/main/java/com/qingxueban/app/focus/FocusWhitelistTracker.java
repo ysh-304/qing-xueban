@@ -38,12 +38,23 @@ public class FocusWhitelistTracker {
     private long pendingAllowedWallMs = 0L;
     private long pendingAllowedUntilElapsedMs = 0L;
 
+    private static final class A11ySnapshot {
+        static final A11ySnapshot EMPTY = new A11ySnapshot("", "", 0L);
+        final String pkg;
+        final String cls;
+        final long eventWallMs;
+
+        A11ySnapshot(String pkg, String cls, long eventWallMs) {
+            this.pkg = pkg;
+            this.cls = cls;
+            this.eventWallMs = eventWallMs;
+        }
+    }
+
     private long leaveWindowStartWallMs = 0L;
     private long allowedUnconfirmedUntilElapsedMs = 0L;
     private FocusGuardSystemHelper.ForegroundAppState lastExternalState = FocusGuardSystemHelper.ForegroundAppState.EMPTY;
-    private volatile String accessibilityPkg = "";
-    private volatile String accessibilityClass = "";
-    private volatile long accessibilityEventWallMs = 0L;
+    private volatile A11ySnapshot a11ySnapshot = A11ySnapshot.EMPTY;
 
     public FocusWhitelistTracker(Context ctx) {
         this.ctx = ctx;
@@ -129,15 +140,15 @@ public class FocusWhitelistTracker {
     }
 
     public void onAccessibilityPackage(String pkg, String cls) {
-        this.accessibilityPkg = pkg == null ? "" : pkg;
-        this.accessibilityClass = cls == null ? "" : cls;
-        this.accessibilityEventWallMs = System.currentTimeMillis();
+        this.a11ySnapshot = new A11ySnapshot(
+            pkg == null ? "" : pkg,
+            cls == null ? "" : cls,
+            System.currentTimeMillis()
+        );
     }
 
     private void clearAccessibility() {
-        accessibilityPkg = "";
-        accessibilityClass = "";
-        accessibilityEventWallMs = 0L;
+        this.a11ySnapshot = A11ySnapshot.EMPTY;
     }
 
     public String getCurrentPackage() {
@@ -149,12 +160,13 @@ public class FocusWhitelistTracker {
         if (cfg.allowedPackages.isEmpty()) {
             return new EvalResult(false, false, "", 0L);
         }
-        if (FocusAccessibilityService.isConnected() && !accessibilityPkg.isEmpty()) {
+        A11ySnapshot snap = this.a11ySnapshot;
+        if (FocusAccessibilityService.isConnected() && !snap.pkg.isEmpty()) {
             lastExternalState = new FocusGuardSystemHelper.ForegroundAppState(
-                accessibilityPkg,
-                accessibilityClass,
+                snap.pkg,
+                snap.cls,
                 true,
-                accessibilityEventWallMs,
+                snap.eventWallMs,
                 0L,
                 nowWall
             );
@@ -169,7 +181,7 @@ public class FocusWhitelistTracker {
             return new EvalResult(false, false, "", 0L);
         }
 
-        if (!lastExternalState.isEmpty() && cfg.isPackageAllowed(lastExternalState.packageName)) {
+        if (!lastExternalState.isEmpty() && cfg.isPackageAllowed(lastExternalState.packageName, lastExternalState.className)) {
             if (!lastExternalState.confirmedBySystem
                 && allowedUnconfirmedUntilElapsedMs > 0L
                 && nowElapsed > allowedUnconfirmedUntilElapsedMs) {

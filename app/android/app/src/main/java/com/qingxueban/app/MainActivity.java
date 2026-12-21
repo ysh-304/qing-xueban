@@ -1,6 +1,8 @@
 package com.qingxueban.app;
 
 import android.content.Intent;
+import android.content.res.Configuration;
+import android.os.Build;
 import android.os.Bundle;
 
 import com.getcapacitor.BridgeActivity;
@@ -35,9 +37,12 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         long now = System.currentTimeMillis();
-        sAppInForeground = true;
-        sLastForegroundedWallMs = now;
-        FocusGuardService.notifyAppVisibility(true, now);
+        boolean multiWin = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode();
+        sAppInForeground = !multiWin;
+        if (!multiWin) {
+            sLastForegroundedWallMs = now;
+        }
+        FocusGuardService.notifyAppVisibility(!multiWin, now);
     }
 
     @Override
@@ -46,6 +51,16 @@ public class MainActivity extends BridgeActivity {
         long now = System.currentTimeMillis();
         sAppInForeground = false;
         FocusGuardService.notifyAppVisibility(false, now);
+    }
+
+    @Override
+    public void onMultiWindowModeChanged(boolean isInMultiWindowMode, Configuration newConfig) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig);
+        long now = System.currentTimeMillis();
+        if (isInMultiWindowMode) {
+            sAppInForeground = false;
+            FocusGuardService.notifyAppVisibility(false, now);
+        }
     }
 
     @Override
@@ -60,6 +75,7 @@ public class MainActivity extends BridgeActivity {
         String action = intent.getStringExtra(TodoListWidgetProvider.EXTRA_LAUNCH_ACTION);
         if (action != null && !action.isEmpty()) {
             WidgetStorage.saveLaunchAction(this, action);
+            WidgetBridgePlugin.notifyLaunchAction(action);
             intent.removeExtra(TodoListWidgetProvider.EXTRA_LAUNCH_ACTION);
         }
     }
