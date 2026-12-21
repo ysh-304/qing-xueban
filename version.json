@@ -1,7 +1,0 @@
-{
-    "version":  "2.1.0",
-    "publishedAt":  "2026-12-21",
-    "notes":  "1. 共学状态墙透明展示双方学习期间可用应用白名单与切屏提醒秒数；2. 新增共学双人定向联锁密码解锁（2人及3-6人小队均需本人+指定1位队友各输纯数字密码，定向通知不打扰其他队友）；3. 强化安卓原生锁屏遮罩防绕过保护，联锁期间不可单人直解、不可关闭共学或退队，到点自动解锁",
-    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v2.1.0/QingXueBan-v2.1.0.apk",
-    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v2.1.0"
-}

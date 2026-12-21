@@ -6,6 +6,7 @@ import {
   getIsoWeekKey,
   getWeekDateKeys,
   normalizeServerUrl,
+  resolveInitialServerUrl,
   shouldEnforceCoopLock,
   toWebSocketUrl,
 } from './multiplayerApi';
@@ -172,5 +173,14 @@ describe('多人共学模式单人默认隔离与工具函数', () => {
     expect(shouldEnforceCoopLock({ enabled: true, memberCount: 3, forceLock: true, phase: 'break' })).toBe(false);
     expect(shouldEnforceCoopLock({ enabled: true, memberCount: 2, forceLock: true, phase: 'focus' })).toBe(true);
     expect(shouldEnforceCoopLock({ enabled: true, memberCount: 6, forceLock: true, phase: 'focus' })).toBe(true);
+  });
+
+  it('resolveInitialServerUrl 优先使用已保存自定义地址，否则回退内置默认云服', () => {
+    expect(resolveInitialServerUrl('', 'http://cloud.example:3780')).toBe('http://cloud.example:3780');
+    expect(resolveInitialServerUrl('  ', 'http://cloud.example:3780 ')).toBe('http://cloud.example:3780');
+    expect(resolveInitialServerUrl('http://custom.local:3780', 'http://cloud.example:3780')).toBe(
+      'http://custom.local:3780',
+    );
+    expect(resolveInitialServerUrl('', '')).toBe('');
   });
 });

@@ -18,6 +18,7 @@ import { MemberStatusWall } from '../components/multiplayer/MemberStatusWall';
 import { RoomLeaderboardTab } from '../components/multiplayer/RoomLeaderboardTab';
 import { RoomTemplatesTab } from '../components/multiplayer/RoomTemplatesTab';
 import { ModalShell } from '../components/ModalShell';
+import { DEFAULT_MP_SERVER_URL, resolveInitialServerUrl } from '../utils/multiplayerApi';
 
 type RoomTabKey = 'wall' | 'board' | 'templates';
 
@@ -69,7 +70,11 @@ export function MultiplayerPage() {
               </span>
             </div>
             {mp.serverUrl && (
-              <p className="truncate text-[10px] text-slate-400">{mp.serverUrl}</p>
+              <p className="truncate text-[10px] text-slate-400">
+                {DEFAULT_MP_SERVER_URL && mp.serverUrl.trim() === DEFAULT_MP_SERVER_URL
+                  ? '已连接云端共学服务'
+                  : mp.serverUrl}
+              </p>
             )}
           </div>
         </div>
@@ -119,7 +124,8 @@ export function MultiplayerPage() {
 
       {!mp.token || !mp.user ? (
         <ServerSetupCard
-          initialServerUrl={mp.serverUrl}
+          initialServerUrl={resolveInitialServerUrl(mp.serverUrl)}
+          defaultServerUrl={DEFAULT_MP_SERVER_URL}
           initialNickname={settings.displayName || ''}
           initialColor={settings.multiplayerAvatarColor || '#2563EB'}
           loading={mp.loading}

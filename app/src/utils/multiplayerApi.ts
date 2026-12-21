@@ -23,6 +23,21 @@ import { shiftDateKey } from './dateAndStats';
 
 const REQUEST_TIMEOUT_MS = 8000;
 
+/** 打包期通过本地 .env.local 注入的默认共学服务器地址（公开源码默认留空） */
+export const DEFAULT_MP_SERVER_URL: string = (
+  (import.meta.env?.VITE_DEFAULT_MP_SERVER_URL as string | undefined) ?? ''
+).trim();
+
+/** 解析初始共学服务端地址：优先使用用户已保存的自定义地址，其次回退内置默认地址 */
+export function resolveInitialServerUrl(
+  savedUrl?: string,
+  builtinDefault: string = DEFAULT_MP_SERVER_URL,
+): string {
+  const saved = (savedUrl ?? '').trim();
+  if (saved) return saved;
+  return builtinDefault.trim();
+}
+
 export class MultiplayerApiError extends Error {
   status: number;
   retryAfterSec?: number;
