@@ -5,6 +5,7 @@ import {
   computeGroupRoundTiming,
   computeLocalStudyStats,
   getIsoWeekKey,
+  getMultiplayerExitBlockReason,
   getWeekDateKeys,
   normalizeServerUrl,
   resolveEffectiveFocusRule,
@@ -13,7 +14,7 @@ import {
   toWebSocketUrl,
 } from './multiplayerApi';
 import { decodeTemplateShareCode, encodeTemplateShareCode } from './templateShareCode';
-import { mergeImportedSettings, sanitizeSettingsForBackup } from './exportImport';
+import { mergeImportedSettings, sanitizeSettingsForBackup, validateAndDecodeBackupPayload } from './exportImport';
 
 describe('多人共学模式单人默认隔离与工具函数', () => {
   it('默认设置必须关闭多人模式，确保 100% 保持单人离线行为', () => {
@@ -309,5 +310,81 @@ describe('多人共学模式单人默认隔离与工具函数', () => {
     });
     expect(groupedFlow.forceLock).toBe(false);
     expect(groupedFlow.targetDurationSec).toBe(0);
+  });
+
+  it('getMultiplayerExitBlockReason 在断网与在房状态下严格拦截绕过', () => {
+    const lockedFocus = {
+      sessionId: 's1',
+      phase: 'focus' as const,
+      mode: 'pomodoro' as const,
+      taskTitle: '测试',
+      subjectId: 'other',
+      targetDurationSec: 1500,
+      startedAt: 1,
+      segmentStartedAt: 1,
+      accumulatedMs: 0,
+      pausedTotalMs: 0,
+      pauseStartedAt: null,
+      strictMode: true,
+      forceLock: true,
+      coopLockRequired: true,
+      leaveGraceSec: 10,
+      distractionCount: 0,
+      distractionTotalMs: 0,
+      lastLeftAppAt: null,
+      isRunning: true,
+      completedPomodoroRound: 0,
+    };
+    // 断网且双人联锁锁机中必须拦截
+    expect(getMultiplayerExitBlockReason({ active: lockedFocus, snapshot: null })).toBeTruthy();
+
+    // 在线普通成员 >=2 人拦截，在线房主允许（走关房流程）
+    const snap = { room: { ownerId: 'u_owner' }, members: [{}, {}] };
+    expect(getMultiplayerExitBlockReason({ active: null, snapshot: snap, userId: 'u_member' })).toBeTruthy();
+    expect(getMultiplayerExitBlockReason({ active: null, snapshot: snap, userId: 'u_owner' })).toBeUndefined();
+
+    // 离线但本地持久化仍在房内：成员与房主均须先联网，防止留僵尸成员
+    expect(
+      getMultiplayerExitBlockReason({
+        active: null,
+        snapshot: null,
+        savedRoomCode: 'ABC234',
+        savedRoomRole: 'member',
+        savedMemberCount: 2,
+      }),
+    ).toBeTruthy();
+    expect(
+      getMultiplayerExitBlockReason({
+        active: null,
+        snapshot: null,
+        savedRoomCode: 'ABC234',
+        savedRoomRole: 'owner',
+        savedMemberCount: 2,
+      }),
+    ).toBeTruthy();
+
+    // 大厅未入房离线态允许自由切换或关闭
+    expect(
+      getMultiplayerExitBlockReason({
+        active: null,
+        snapshot: null,
+        savedRoomCode: '',
+        savedRoomRole: '',
+        savedMemberCount: 0,
+      }),
+    ).toBeUndefined();
+  });
+
+  it('validateAndDecodeBackupPayload 预先拦截损坏记录，避免清空原库', async () => {
+    await expect(
+      validateAndDecodeBackupPayload(JSON.stringify({ app: 'qingxueban', data: { tasks: [{ bad: 1 }] } })),
+    ).rejects.toThrow(/损坏/);
+    await expect(
+      validateAndDecodeBackupPayload(JSON.stringify({ app: 'qingxueban', data: { images: [{ id: 'i1' }] } })),
+    ).rejects.toThrow(/图片/);
+    const ok = await validateAndDecodeBackupPayload(
+      JSON.stringify({ app: 'qingxueban', data: { tasks: [{ id: 't1', title: 'OK' }], images: [] } }),
+    );
+    expect(ok.tasks).toHaveLength(1);
   });
 });

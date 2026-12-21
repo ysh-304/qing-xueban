@@ -24,25 +24,30 @@ export function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
-    let overflow = false;
+    let settled = false;
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
 
     req.on('data', (chunk) => {
-      if (overflow) return;
+      if (settled) return;
       total += chunk.length;
       if (total > MAX_BODY_BYTES) {
-        overflow = true;
         chunks.length = 0;
+        req.pause?.();
+        fail(new ApiError(413, '请求体超出限制（最大 256KB）'));
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
-      if (overflow) {
-        reject(new ApiError(413, '请求体超出限制（最大 256KB）'));
-        return;
-      }
+      if (settled) return;
       const raw = Buffer.concat(chunks).toString('utf8').trim();
       if (!raw) {
+        settled = true;
         resolve({});
         return;
       }
@@ -50,16 +55,17 @@ export function readJsonBody(req) {
       try {
         parsed = JSON.parse(raw);
       } catch {
-        reject(new ApiError(400, 'JSON 格式无效'));
+        fail(new ApiError(400, 'JSON 格式无效'));
         return;
       }
       if (!isPlainObject(parsed)) {
-        reject(new ApiError(400, '请求体必须为 JSON 对象'));
+        fail(new ApiError(400, '请求体必须为 JSON 对象'));
         return;
       }
+      settled = true;
       resolve(parsed);
     });
-    req.on('error', () => reject(new ApiError(400, '读取请求失败')));
+    req.on('error', () => fail(new ApiError(400, '读取请求失败')));
   });
 }
 

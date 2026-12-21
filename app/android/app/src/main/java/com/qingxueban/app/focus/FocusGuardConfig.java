@@ -3,6 +3,7 @@ package com.qingxueban.app.focus;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.SystemClock;
 
 import org.json.JSONArray;
 
@@ -61,11 +62,17 @@ public class FocusGuardConfig {
     private static final String KEY_ACTIVE_SOUND = "activeSoundEnabled";
     private static final String KEY_ACTIVE_VIBRATE = "activeVibrateEnabled";
     private static final String KEY_ACTIVE_PAUSED = "activePaused";
+    private static final String KEY_ACTIVE_STARTED_ELAPSED = "activeStartedElapsedAtMs";
+    private static final String KEY_ACTIVE_END_ELAPSED = "activeEndElapsedAtMs";
+    private static final String KEY_ACTIVE_REMAINING_MS = "activeRemainingDurationMs";
 
     public String sessionId = "";
     public String taskTitle = "专注学习";
     public long startedAtMs = 0L;
     public long endAtMs = 0L;
+    public long startedElapsedAtMs = 0L;
+    public long endElapsedAtMs = 0L;
+    public long remainingDurationMs = 0L;
     public boolean strictMode = true;
     public boolean forceLock = false;
     public boolean coopLockRequired = false;
@@ -92,6 +99,10 @@ public class FocusGuardConfig {
         c.startedAtMs = intent.getLongExtra(EXTRA_STARTED_AT_MS, now);
         if (c.startedAtMs <= 0L) c.startedAtMs = now;
         c.endAtMs = intent.getLongExtra(EXTRA_END_AT_MS, 0L);
+        if (c.endAtMs > 0L) {
+            long remainMs = Math.max(0L, c.endAtMs - now);
+            c.rebaseMonotonic(remainMs);
+        }
         c.strictMode = intent.getBooleanExtra(EXTRA_STRICT_MODE, true);
         c.forceLock = intent.getBooleanExtra(EXTRA_FORCE_LOCK, false);
         c.coopLockRequired = intent.getBooleanExtra(EXTRA_COOP_LOCK_REQUIRED, false);
@@ -146,6 +157,9 @@ public class FocusGuardConfig {
             .putBoolean(KEY_ACTIVE_SOUND, soundEnabled)
             .putBoolean(KEY_ACTIVE_VIBRATE, vibrateEnabled)
             .putBoolean(KEY_ACTIVE_PAUSED, isPaused)
+            .putLong(KEY_ACTIVE_STARTED_ELAPSED, startedElapsedAtMs)
+            .putLong(KEY_ACTIVE_END_ELAPSED, endElapsedAtMs)
+            .putLong(KEY_ACTIVE_REMAINING_MS, remainingDurationMs)
             .putInt(KEY_DISTRACTION_COUNT, distractionCount)
             .putLong(KEY_DISTRACTION_TOTAL_MS, distractionTotalMs)
             .putBoolean(KEY_UNLOCKED_EARLY, unlockedEarlyByPin)
@@ -173,6 +187,9 @@ public class FocusGuardConfig {
         c.soundEnabled = prefs.getBoolean(KEY_ACTIVE_SOUND, true);
         c.vibrateEnabled = prefs.getBoolean(KEY_ACTIVE_VIBRATE, true);
         c.isPaused = prefs.getBoolean(KEY_ACTIVE_PAUSED, false);
+        c.startedElapsedAtMs = prefs.getLong(KEY_ACTIVE_STARTED_ELAPSED, 0L);
+        c.endElapsedAtMs = prefs.getLong(KEY_ACTIVE_END_ELAPSED, 0L);
+        c.remainingDurationMs = prefs.getLong(KEY_ACTIVE_REMAINING_MS, 0L);
         c.distractionCount = prefs.getInt(KEY_DISTRACTION_COUNT, 0);
         c.distractionTotalMs = prefs.getLong(KEY_DISTRACTION_TOTAL_MS, 0L);
         c.unlockedEarlyByPin = prefs.getBoolean(KEY_UNLOCKED_EARLY, false);
@@ -220,6 +237,34 @@ public class FocusGuardConfig {
             .putBoolean(KEY_UNLOCKED_EARLY, unlockedEarlyByPin)
             .putBoolean(KEY_COOP_UNLOCK_REQUESTED, coopUnlockRequested)
             .apply();
+    }
+
+    public void rebaseMonotonic(long newRemainingMs) {
+        long safeRemain = Math.max(0L, newRemainingMs);
+        long nowElapsed = SystemClock.elapsedRealtime();
+        this.remainingDurationMs = safeRemain;
+        this.startedElapsedAtMs = nowElapsed;
+        this.endElapsedAtMs = nowElapsed + safeRemain;
+    }
+
+    public boolean isMonotonicValid(long nowElapsed) {
+        return endElapsedAtMs > 0L && startedElapsedAtMs > 0L && nowElapsed >= startedElapsedAtMs;
+    }
+
+    public long getRemainingMs(long nowWall, long nowElapsed) {
+        if (endAtMs <= 0L) return 0L;
+        if (isMonotonicValid(nowElapsed)) {
+            return Math.max(0L, endElapsedAtMs - nowElapsed);
+        }
+        return Math.max(0L, endAtMs - nowWall);
+    }
+
+    public boolean isDue(long nowWall, long nowElapsed) {
+        if (endAtMs <= 0L) return false;
+        if (isMonotonicValid(nowElapsed)) {
+            return nowElapsed >= endElapsedAtMs;
+        }
+        return nowWall >= endAtMs;
     }
 
     public boolean isPackageAllowed(String pkg) {

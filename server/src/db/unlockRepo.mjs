@@ -101,9 +101,12 @@ export class UnlockRepo {
       }
 
       const requesterMember = this.db
-        .prepare('SELECT user_id FROM room_members WHERE room_code = ? AND user_id = ?')
+        .prepare('SELECT role FROM room_members WHERE room_code = ? AND user_id = ?')
         .get(code, requesterId);
       if (!requesterMember) throw new ApiError(403, '你不在该小队中');
+      if (action === 'leave_room' && requesterMember.role === 'owner') {
+        throw new ApiError(400, '房主请直接关闭房间，无需发起退房审批');
+      }
 
       const memberCnt =
         this.db.prepare('SELECT COUNT(*) AS cnt FROM room_members WHERE room_code = ?').get(code)?.cnt ?? 0;
@@ -197,6 +200,15 @@ export class UnlockRepo {
       const resolvedRequest = this.getUnlockRequestById(requestId);
 
       if (decision === 'approve' && row.action === 'leave_room') {
+        const reqMember = this.db
+          .prepare('SELECT role FROM room_members WHERE room_code = ? AND user_id = ?')
+          .get(code, row.requester_id);
+        if (reqMember && reqMember.role === 'owner') {
+          this.db
+            .prepare("UPDATE unlock_requests SET status = 'cancelled', resolved_at = ? WHERE id = ?")
+            .run(now, requestId);
+          throw new ApiError(409, '房主不可通过审批退房，请直接关闭房间');
+        }
         const cancelledRequests = this.cancelPendingUnlockForUser(code, row.requester_id);
         this.db
           .prepare('DELETE FROM room_members WHERE room_code = ? AND user_id = ?')

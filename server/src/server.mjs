@@ -15,6 +15,8 @@ export function createMultiplayerServer({
   trustProxy = process.env.TRUST_PROXY === '1',
   rateLimit = undefined,
   unlockCooldownMs = undefined,
+  staleRoomMs = 7 * 24 * 3600_000,
+  pruneIntervalMs = 6 * 3600_000,
 } = {}) {
   const db = new MultiplayerDb(dbPath, { maxRooms, unlockCooldownMs });
   const hub = new WsHub(db, { maxConnections });
@@ -25,6 +27,21 @@ export function createMultiplayerServer({
     ...(typeof rateLimit === 'object' && rateLimit ? { rules: rateLimit.rules } : {}),
   });
   const server = http.createServer(createHttpHandler(db, hub, { accessKey, rateLimiter }));
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 60_000;
+
+  const pruneTimer =
+    pruneIntervalMs > 0
+      ? setInterval(() => {
+          try {
+            db.pruneInactiveRooms(staleRoomMs, hub.getOnlineUserIds(), Date.now());
+          } catch (err) {
+            console.error('[定时清理闲置房间异常]', err);
+          }
+        }, pruneIntervalMs)
+      : null;
+  pruneTimer?.unref?.();
 
   server.on('upgrade', (req, socket, head) => {
     hub.handleUpgrade(req, socket, head);
@@ -60,6 +77,7 @@ export function createMultiplayerServer({
       return { host, port: actualPort };
     },
     async close() {
+      if (pruneTimer) clearInterval(pruneTimer);
       rateLimiter.close();
       hub.closeAll();
       server.closeAllConnections?.();

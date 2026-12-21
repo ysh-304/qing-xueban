@@ -351,6 +351,16 @@ export function createHttpHandler(db, hub, options = {}) {
       sendJson(res, 404, { error: '接口不存在' });
     } catch (err) {
       if (err instanceof ApiError) {
+        if (err.status === 413 && !res.writableEnded) {
+          res.setHeader('Connection', 'close');
+          res.once('finish', () => {
+            try {
+              req.destroy?.();
+            } catch {
+              // 忽略断开异常
+            }
+          });
+        }
         sendJson(res, err.status, { error: err.message, ...(err.extra || {}) });
         return;
       }

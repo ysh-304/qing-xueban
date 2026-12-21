@@ -55,9 +55,13 @@ export class RoomRepo {
       if (currentRoom) {
         throw new ApiError(409, `你当前已在小队 ${currentRoom} 中，请先退出后再创建`);
       }
-      const roomCnt = this.db.prepare('SELECT COUNT(*) AS cnt FROM rooms').get()?.cnt ?? 0;
+      let roomCnt = this.db.prepare('SELECT COUNT(*) AS cnt FROM rooms').get()?.cnt ?? 0;
       if (roomCnt >= this.maxRooms) {
-        throw new ApiError(503, '当前服务器房间数已达上限，请稍后再试');
+        this.pruneInactiveRooms(3 * 24 * 3600_000, new Set(), Date.now());
+        roomCnt = this.db.prepare('SELECT COUNT(*) AS cnt FROM rooms').get()?.cnt ?? 0;
+        if (roomCnt >= this.maxRooms) {
+          throw new ApiError(503, '当前服务器房间数已达上限，请稍后再试');
+        }
       }
       const max = normalizeMaxMembers(maxMembers, 6);
       const weeklyGoal = normalizeWeeklyGoalMin(weeklyGoalMin, DEFAULT_WEEKLY_GOAL_MIN);
@@ -324,6 +328,37 @@ export class RoomRepo {
       const cancelledRequests = this.unlockRepo.cancelPendingUnlockForUser(code, targetUserId);
       this.db.prepare('DELETE FROM room_members WHERE room_code = ? AND user_id = ?').run(code, targetUserId);
       return { code, kickedUserId: targetUserId, cancelledRequests };
+    });
+  }
+
+  /** 清理长期全员离线且无进行中轮次的僵死房间，防止房间数达到上限永久 503 */
+  pruneInactiveRooms(staleMs = 7 * 24 * 3600_000, onlineUserIds = new Set(), now = Date.now()) {
+    const cutoff = now - Math.max(0, staleMs);
+    return runInTransaction(this.db, () => {
+      const rooms = this.db.prepare('SELECT * FROM rooms').all();
+      let deletedCount = 0;
+      for (const room of rooms) {
+        if (room.updated_at >= cutoff) continue;
+        if (mapActiveRound(room, now) !== null) continue;
+        const memberRows = this.db
+          .prepare(
+            `SELECT rm.user_id, rm.joined_at, p.updated_at AS presence_updated_at
+             FROM room_members rm
+             LEFT JOIN member_presence p ON p.user_id = rm.user_id
+             WHERE rm.room_code = ?`,
+          )
+          .all(room.code);
+        const hasOnlineOrRecent = memberRows.some((m) => {
+          if (onlineUserIds.has(m.user_id)) return true;
+          const lastSeen = m.presence_updated_at ?? m.joined_at ?? 0;
+          return lastSeen >= cutoff;
+        });
+        if (!hasOnlineOrRecent) {
+          this.db.prepare('DELETE FROM rooms WHERE code = ?').run(room.code);
+          deletedCount += 1;
+        }
+      }
+      return deletedCount;
     });
   }
 }

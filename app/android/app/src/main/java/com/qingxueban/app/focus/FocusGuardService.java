@@ -41,6 +41,17 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         return (inst != null && inst.isRunning && inst.config != null) ? inst.config.sessionId : "";
     }
 
+    public static long getActiveRemainingMs() {
+        FocusGuardService inst = sInstance;
+        if (inst == null || !inst.isRunning || inst.config == null || inst.config.endAtMs <= 0L) {
+            return -1L;
+        }
+        if (inst.config.isPaused && inst.config.remainingDurationMs > 0L) {
+            return inst.config.remainingDurationMs;
+        }
+        return inst.config.getRemainingMs(System.currentTimeMillis(), SystemClock.elapsedRealtime());
+    }
+
     public static void notifyAppVisibility(boolean foreground) {
         notifyAppVisibility(foreground, System.currentTimeMillis());
     }
@@ -239,11 +250,22 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         overlayController.resetCooldownForSession(next.sessionId);
         wakeScheduler.resetTracking();
         whitelistTracker.resetAll();
-        if (freshStart) config.saveActiveState(this);
+        if (!freshStart && next.endAtMs > 0L && !next.isMonotonicValid(SystemClock.elapsedRealtime())) {
+            long remainMs = next.isPaused && next.remainingDurationMs > 0L
+                ? next.remainingDurationMs
+                : Math.max(0L, next.endAtMs - System.currentTimeMillis());
+            next.rebaseMonotonic(remainMs);
+            next.saveActiveState(this);
+        } else if (freshStart) {
+            config.saveActiveState(this);
+        }
 
         notifManager.resetOngoingCache();
         startAsForeground(notifManager.buildAndMarkOngoing(config, buildStatusText(false, false)));
-        wakeScheduler.scheduleFinishAlarm(config.endAtMs, config.isPaused);
+        long finishWallMs = config.endAtMs > 0L
+            ? System.currentTimeMillis() + config.getRemainingMs(System.currentTimeMillis(), SystemClock.elapsedRealtime())
+            : 0L;
+        wakeScheduler.scheduleFinishAlarm(finishWallMs, config.isPaused);
         if (!inForeground && !config.isPaused && (config.strictMode || config.forceLock)
             && FocusGuardSystemHelper.isScreenInteractive(this)) {
             beginBackgroundGraceTimer(System.currentTimeMillis());
@@ -304,6 +326,10 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         if (!isRunning || config == null) return;
         settleOngoingDistractionDuration();
         config.isPaused = true;
+        if (config.endAtMs > 0L) {
+            config.remainingDurationMs = config.getRemainingMs(System.currentTimeMillis(), SystemClock.elapsedRealtime());
+            config.endElapsedAtMs = 0L;
+        }
         config.saveActiveState(this);
         resetLeaveState();
         handler.removeCallbacks(tickRunnable);
@@ -318,8 +344,16 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
 
     private void handleResume(long newEndAtMs) {
         if (!isRunning || config == null) return;
+        long nowWall = System.currentTimeMillis();
         config.isPaused = false;
-        if (newEndAtMs > 0L) config.endAtMs = newEndAtMs;
+        if (config.endAtMs > 0L || newEndAtMs > 0L) {
+            long fromJsRemain = newEndAtMs > 0L ? Math.max(0L, newEndAtMs - nowWall) : 0L;
+            long remainMs = config.remainingDurationMs > 0L
+                ? Math.max(config.remainingDurationMs, fromJsRemain)
+                : fromJsRemain;
+            config.rebaseMonotonic(remainMs);
+            config.endAtMs = nowWall + remainMs;
+        }
         config.saveActiveState(this);
         wakeScheduler.scheduleFinishAlarm(config.endAtMs, false);
         notifManager.updateOngoingIfChanged(config, buildStatusText(false, false));
@@ -332,13 +366,21 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
 
     private void handleFinishIfDue() {
         if (!isRunning || config == null || config.isPaused || config.endAtMs <= 0L) return;
-        if (System.currentTimeMillis() >= config.endAtMs) {
+        long nowWall = System.currentTimeMillis();
+        long nowElapsed = SystemClock.elapsedRealtime();
+        if (config.isDue(nowWall, nowElapsed)) {
             FocusGuardConfig finishedCfg = config;
             settleOngoingDistractionDuration();
             overlayController.hide();
             stopGuardCleanly(false);
             notifManager.sendCompletionNotification(finishedCfg);
+            return;
         }
+        // 系统墙钟被调快导致闹钟提前触发时，拒绝解除锁机并按单调剩余时长重设闹钟
+        long remainMs = config.getRemainingMs(nowWall, nowElapsed);
+        config.endAtMs = nowWall + remainMs;
+        config.saveActiveState(this);
+        wakeScheduler.scheduleFinishAlarm(config.endAtMs, false);
     }
 
     private void safeOnTick() {
@@ -354,7 +396,7 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
         long nowWall = System.currentTimeMillis();
         long nowElapsed = SystemClock.elapsedRealtime();
 
-        if (!config.isPaused && config.endAtMs > 0L && nowWall >= config.endAtMs) {
+        if (!config.isPaused && config.endAtMs > 0L && config.isDue(nowWall, nowElapsed)) {
             handleFinishIfDue();
             return;
         }
@@ -485,7 +527,12 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
     }
 
     private void acquireWakeLock() {
-        wakeScheduler.acquireWakeLock(config != null ? config.endAtMs : 0L);
+        long wakeEndWallMs = 0L;
+        if (config != null && config.endAtMs > 0L) {
+            long nowWall = System.currentTimeMillis();
+            wakeEndWallMs = nowWall + config.getRemainingMs(nowWall, SystemClock.elapsedRealtime());
+        }
+        wakeScheduler.acquireWakeLock(wakeEndWallMs);
     }
 
     private void settleOngoingDistractionDuration() {
@@ -520,7 +567,8 @@ public class FocusGuardService extends Service implements FocusLockOverlayContro
 
     private String formatRemaining(long nowMs) {
         if (config == null || config.endAtMs <= 0L) return "专注进行中";
-        long sec = Math.max(0L, (config.endAtMs - nowMs + 999L) / 1000L);
+        long remainMs = config.getRemainingMs(nowMs, SystemClock.elapsedRealtime());
+        long sec = Math.max(0L, (remainMs + 999L) / 1000L);
         long h = sec / 3600L;
         long m = (sec % 3600L) / 60L;
         long s = sec % 60L;

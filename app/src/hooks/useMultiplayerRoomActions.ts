@@ -10,6 +10,7 @@ import type {
 import {
   closeRoom,
   createRoom,
+  getMultiplayerExitBlockReason,
   joinRoom,
   kickMember,
   leaveRoom,
@@ -99,6 +100,8 @@ export function useMultiplayerRoomActions(params: UseMultiplayerRoomActionsParam
           multiplayerServerUrl: normalized,
           multiplayerToken: res.token,
           multiplayerRoomCode: '',
+          multiplayerRoomRole: '',
+          multiplayerRoomMemberCount: 0,
           multiplayerAvatarColor: res.user.avatarColor,
           displayName: res.user.nickname,
           userId: res.user.id,
@@ -148,7 +151,11 @@ export function useMultiplayerRoomActions(params: UseMultiplayerRoomActionsParam
       try {
         const res = await createRoom(serverUrl, token, payload);
         applySnapshot(res.snapshot);
-        await updateSettings({ multiplayerRoomCode: res.snapshot.room.code });
+        await updateSettings({
+          multiplayerRoomCode: res.snapshot.room.code,
+          multiplayerRoomRole: 'owner',
+          multiplayerRoomMemberCount: res.snapshot.members.length,
+        });
         await sendPresenceNow(true);
         toast(`小队已创建，邀请码：${res.snapshot.room.code}`, 'success');
         return true;
@@ -169,7 +176,12 @@ export function useMultiplayerRoomActions(params: UseMultiplayerRoomActionsParam
       try {
         const res = await joinRoom(serverUrl, token, code);
         applySnapshot(res.snapshot);
-        await updateSettings({ multiplayerRoomCode: res.snapshot.room.code });
+        await updateSettings({
+          multiplayerRoomCode: res.snapshot.room.code,
+          multiplayerRoomRole:
+            userRef.current && res.snapshot.room.ownerId === userRef.current.id ? 'owner' : 'member',
+          multiplayerRoomMemberCount: res.snapshot.members.length,
+        });
         await sendPresenceNow(true);
         toast(`已加入「${res.snapshot.room.name}」`, 'success');
         return true;
@@ -310,11 +322,20 @@ export function useMultiplayerRoomActions(params: UseMultiplayerRoomActionsParam
   const resetServerConfig = useCallback(async (): Promise<boolean> => {
     const curSnap = snapshotRef.current;
     const curUser = userRef.current;
-    const curIsOwner = Boolean(curSnap && curUser && curSnap.room.ownerId === curUser.id);
-    if (curSnap && !curIsOwner && curSnap.members.length >= 2) {
-      toast('普通成员退出房间需先向任意 1 位队友发起双人密码申请，退房后再切换服务器', 'warning');
+    const curSettings = settingsRef.current;
+    const blockReason = getMultiplayerExitBlockReason({
+      active: activeRef.current,
+      snapshot: curSnap,
+      userId: curUser?.id,
+      savedRoomCode: curSettings.multiplayerRoomCode,
+      savedRoomRole: curSettings.multiplayerRoomRole,
+      savedMemberCount: curSettings.multiplayerRoomMemberCount,
+    });
+    if (blockReason) {
+      toast(blockReason, 'warning');
       return false;
     }
+    const curIsOwner = Boolean(curSnap && curUser && curSnap.room.ownerId === curUser.id);
     if (curSnap && serverUrl && token) {
       try {
         if (curIsOwner) await closeRoom(serverUrl, token, curSnap.room.code);
@@ -336,10 +357,16 @@ export function useMultiplayerRoomActions(params: UseMultiplayerRoomActionsParam
     applySnapshot(null);
     clearUnlockRequests();
     setErrorText('');
-    await updateSettings({ multiplayerToken: '', multiplayerRoomCode: '' });
+    await updateSettings({
+      multiplayerToken: '',
+      multiplayerRoomCode: '',
+      multiplayerRoomRole: '',
+      multiplayerRoomMemberCount: 0,
+    });
     toast(curIsOwner && curSnap ? '已关闭共学房间并断开服务端' : '已断开当前共学档案，可重新连接其他服务器', 'info');
     return true;
   }, [
+    activeRef,
     applySnapshot,
     clearUnlockRequests,
     disconnectNow,
@@ -347,6 +374,7 @@ export function useMultiplayerRoomActions(params: UseMultiplayerRoomActionsParam
     serverUrl,
     setErrorText,
     setUser,
+    settingsRef,
     snapshotRef,
     toast,
     token,

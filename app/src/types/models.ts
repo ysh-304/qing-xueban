@@ -179,6 +179,8 @@ export interface AppSettings {
   multiplayerServerUrl?: string;
   multiplayerToken?: string;
   multiplayerRoomCode?: string;
+  multiplayerRoomRole?: 'owner' | 'member' | '';
+  multiplayerRoomMemberCount?: number;
   multiplayerAvatarColor?: string;
 }
 

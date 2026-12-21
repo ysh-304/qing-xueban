@@ -144,6 +144,24 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
       setServerOffsetMs(offset);
       serverOffsetMsRef.current = offset;
     }
+    if (next) {
+      const curSettings = settingsRef.current;
+      const curUserId = userRef.current?.id;
+      const nextRole: 'owner' | 'member' =
+        curUserId && next.room.ownerId === curUserId ? 'owner' : 'member';
+      const nextCount = next.members.length;
+      if (
+        curSettings.multiplayerRoomCode !== next.room.code ||
+        (curUserId && curSettings.multiplayerRoomRole !== nextRole) ||
+        curSettings.multiplayerRoomMemberCount !== nextCount
+      ) {
+        void updateSettingsRef.current({
+          multiplayerRoomCode: next.room.code,
+          ...(curUserId ? { multiplayerRoomRole: nextRole } : {}),
+          multiplayerRoomMemberCount: nextCount,
+        });
+      }
+    }
   }, []);
 
   const coop = useCoopUnlock({
@@ -166,7 +184,11 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
       coop.clearUnlockRequests();
       exitGroupLockRef.current();
       if (clearRoomCode) {
-        void updateSettingsRef.current({ multiplayerRoomCode: '' });
+        void updateSettingsRef.current({
+          multiplayerRoomCode: '',
+          multiplayerRoomRole: '',
+          multiplayerRoomMemberCount: 0,
+        });
       }
     },
     [applySnapshot, coop.clearUnlockRequests],
@@ -310,8 +332,12 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
         setPendingPinJoinRound(null);
         exitGroupLockRef.current();
       }
-      if (me.snapshot?.room.code !== settings.multiplayerRoomCode) {
-        await updateSettingsRef.current({ multiplayerRoomCode: me.snapshot?.room.code ?? '' });
+      if (!me.snapshot && (settings.multiplayerRoomCode || settings.multiplayerRoomRole || settings.multiplayerRoomMemberCount)) {
+        await updateSettingsRef.current({
+          multiplayerRoomCode: '',
+          multiplayerRoomRole: '',
+          multiplayerRoomMemberCount: 0,
+        });
       }
     } catch (err) {
       if (err instanceof MultiplayerApiError && err.status === 401) {
@@ -319,7 +345,12 @@ export function MultiplayerProvider({ children }: { children: React.ReactNode })
         setUser(null);
         applySnapshot(null);
         coop.clearUnlockRequests();
-        await updateSettingsRef.current({ multiplayerToken: '', multiplayerRoomCode: '' });
+        await updateSettingsRef.current({
+          multiplayerToken: '',
+          multiplayerRoomCode: '',
+          multiplayerRoomRole: '',
+          multiplayerRoomMemberCount: 0,
+        });
         toastRef.current('登录凭证已失效，请重新填写昵称连接', 'warning');
       } else {
         setErrorText(err instanceof Error ? err.message : '同步小队信息失败');

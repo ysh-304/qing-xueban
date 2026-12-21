@@ -737,6 +737,14 @@ describe('轻学伴多人共学服务端端到端测试', () => {
       403,
     );
 
+    // 房主不可发起 leave_room 审批（须直接关闭房间，防止产生无房主孤儿房）
+    const ownerLeaveReq = await reqJson(`/api/rooms/${code}/unlock-requests`, {
+      method: 'POST',
+      token: owner.token,
+      body: { targetUserId: m1.user.id, action: 'leave_room', reason: '误操作测试' },
+    });
+    assert.equal(ownerLeaveReq.status, 400);
+
     // 成员甲（空闲态不传 sessionId）任选队友乙发起 leave_room 退房申请
     const m2ReqPromise = waitForMessage(
       wsM2,
@@ -786,5 +794,53 @@ describe('轻学伴多人共学服务端端到端测试', () => {
       ws.close();
       return new Promise((r) => ws.once('close', r));
     }));
+  });
+
+  it('闲置房间定时回收且满房创建前自动清理僵死房防永久 503', async () => {
+    const capped = createMultiplayerServer({
+      host: '127.0.0.1',
+      port: 0,
+      dbPath: ':memory:',
+      maxRooms: 1,
+      pruneIntervalMs: 0,
+    });
+    const info = await capped.start();
+    const cUrl = `http://127.0.0.1:${info.port}`;
+    try {
+      const cReq = async (path, { method = 'GET', token, body } = {}) => {
+        const headers = { 'Content-Type': 'application/json' };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const res = await fetch(`${cUrl}${path}`, {
+          method,
+          headers,
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        });
+        return { status: res.status, data: await res.json() };
+      };
+
+      const u1 = (await cReq('/api/auth/register', { method: 'POST', body: { nickname: '旧房主' } })).data;
+      const u2 = (await cReq('/api/auth/register', { method: 'POST', body: { nickname: '新房主' } })).data;
+      const r1 = await cReq('/api/rooms', { method: 'POST', token: u1.token, body: { name: '僵死测试房' } });
+      assert.equal(r1.status, 201);
+      const oldCode = r1.data.snapshot.room.code;
+
+      // 房尚活跃时，达到上限返回 503
+      const blocked = await cReq('/api/rooms', { method: 'POST', token: u2.token, body: { name: '新房' } });
+      assert.equal(blocked.status, 503);
+
+      // 在线成员保护：即便时间很旧但在线，不应被误清理
+      const oldTs = Date.now() - 10 * 24 * 3600_000;
+      capped.db.db.prepare('UPDATE rooms SET updated_at = ? WHERE code = ?').run(oldTs, oldCode);
+      capped.db.db.prepare('UPDATE room_members SET joined_at = ? WHERE room_code = ?').run(oldTs, oldCode);
+      capped.db.db.prepare('UPDATE member_presence SET updated_at = ? WHERE user_id = ?').run(oldTs, u1.user.id);
+      assert.equal(capped.db.pruneInactiveRooms(7 * 24 * 3600_000, new Set([u1.user.id]), Date.now()), 0);
+
+      // 全部离线且超 3 天后，新房创建触发自动腾退并成功建房
+      const r2 = await cReq('/api/rooms', { method: 'POST', token: u2.token, body: { name: '回收后新房' } });
+      assert.equal(r2.status, 201);
+      assert.equal(capped.db.getRoomSnapshot(oldCode), null);
+    } finally {
+      await capped.close();
+    }
   });
 });

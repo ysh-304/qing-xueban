@@ -22,6 +22,7 @@ export interface FocusGuardStats {
   distractionTotalMs: number;
   unlockedEarlyByPin: boolean;
   coopUnlockRequested?: boolean;
+  remainingMs?: number;
 }
 
 interface FocusGuardNative {
@@ -35,7 +36,7 @@ interface FocusGuardNative {
   listInstalledApps(): Promise<{ apps: InstalledAppInfo[] }>;
   launchApp(options: { packageName: string }): Promise<{ ok: boolean }>;
   setKeepScreenOn(options: { enabled: boolean }): Promise<{ ok: boolean }>;
-  isGuardRunning(): Promise<{ running: boolean; sessionId: string }>;
+  isGuardRunning(): Promise<{ running: boolean; sessionId: string; remainingMs?: number }>;
   startGuard(options: {
     sessionId: string;
     taskTitle: string;
@@ -238,6 +239,18 @@ export async function isNativeFocusGuardRunning(sessionId?: string): Promise<boo
     return sessionId ? res.sessionId === sessionId : true;
   } catch {
     return false;
+  }
+}
+
+/** 读取原生单调时钟计算的真实剩余毫秒数（防系统时间被调快伪造到点），未运行返回 null */
+export async function getNativeGuardRemainingMs(sessionId: string): Promise<number | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    const res = await FocusGuard.isGuardRunning();
+    if (!res?.running || res.sessionId !== sessionId) return null;
+    return typeof res.remainingMs === 'number' && res.remainingMs >= 0 ? res.remainingMs : null;
+  } catch {
+    return null;
   }
 }
 

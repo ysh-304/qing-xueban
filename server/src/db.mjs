@@ -83,6 +83,10 @@ export class MultiplayerDb {
     return this.roomRepo.kickMember(ownerId, rawCode, targetUserId);
   }
 
+  pruneInactiveRooms(staleMs, onlineUserIds, now) {
+    return this.roomRepo.pruneInactiveRooms(staleMs, onlineUserIds, now);
+  }
+
   upsertPresence(userId, payload) {
     return this.presenceRepo.upsertPresence(userId, payload);
   }

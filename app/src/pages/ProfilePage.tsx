@@ -17,6 +17,7 @@ import { TemplateLibraryModal } from '../components/profile/TemplateLibraryModal
 import { APP_VERSION } from '../constants/version';
 import type { RemoteReleaseInfo } from '../utils/updater';
 import { importBackupJson } from '../utils/exportImport';
+import { getMultiplayerExitBlockReason } from '../utils/multiplayerApi';
 import { formatDurationZh } from '../utils/dateAndStats';
 import type { ThemeMode } from '../types/models';
 
@@ -58,6 +59,19 @@ export function ProfilePage({
   const mp = useMultiplayer();
   const guard = useFocusGuardControls();
   const isLockedFocusing = Boolean(active?.forceLock && active.phase === 'focus');
+  const mpExitBlockReason = getMultiplayerExitBlockReason({
+    active,
+    snapshot: mp.snapshot,
+    userId: mp.user?.id,
+    savedRoomCode: settings.multiplayerRoomCode,
+    savedRoomRole: settings.multiplayerRoomRole,
+    savedMemberCount: settings.multiplayerRoomMemberCount,
+  });
+  const backupImportBlockReason = isLockedFocusing
+    ? '强制锁机专注进行中，暂不允许导入覆盖配置'
+    : mpExitBlockReason
+      ? '当前处于共学房间或联锁状态，暂不允许导入备份覆盖配置'
+      : undefined;
 
   const [subjectModalOpen, setSubjectModalOpen] = useState(false);
   const [pinModalOpen, setPinModalOpen] = useState(false);
@@ -135,15 +149,11 @@ export function ProfilePage({
         enabled={Boolean(settings.multiplayerEnabled)}
         roomCode={mp.snapshot?.room.code || settings.multiplayerRoomCode || ''}
         connectionState={mp.connectionState}
-        disableReason={
-          mp.snapshot && !mp.isOwner && mp.snapshot.members.length >= 2
-            ? '当前在共学房间内，请先在「共学」页发起双人密码退房后再关闭多人模式'
-            : undefined
-        }
+        disableReason={settings.multiplayerEnabled ? mpExitBlockReason : undefined}
         onToggle={(next) => {
           void (async () => {
-            if (!next && mp.snapshot && !mp.isOwner && mp.snapshot.members.length >= 2) {
-              toast('当前在共学房间内，请先发起双人密码退房后再关闭多人模式', 'warning');
+            if (!next && mpExitBlockReason) {
+              toast(mpExitBlockReason, 'warning');
               return;
             }
             if (!next && mp.isOwner && mp.snapshot) {
@@ -252,10 +262,10 @@ export function ProfilePage({
       <DataBackupCard
         protectCardsRemaining={settings.protectCardsRemaining}
         storageStats={storageStats}
-        importDisabledReason={isLockedFocusing ? '强制锁机专注进行中，暂不允许导入覆盖配置' : undefined}
+        importDisabledReason={backupImportBlockReason}
         onPickedBackupJson={(jsonText) => {
-          if (isLockedFocusing) {
-            toast('强制锁机专注进行中，暂不允许导入备份', 'warning');
+          if (backupImportBlockReason) {
+            toast(backupImportBlockReason, 'warning');
             return;
           }
           setPendingJson(jsonText);

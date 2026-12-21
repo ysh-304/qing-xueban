@@ -223,6 +223,7 @@ public class FocusGuardPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("running", FocusGuardService.isGuardActive());
         ret.put("sessionId", FocusGuardService.getActiveSessionId());
+        ret.put("remainingMs", FocusGuardService.getActiveRemainingMs());
         call.resolve(ret);
     }
 
@@ -304,6 +305,7 @@ public class FocusGuardPlugin extends Plugin {
         ret.put("distractionTotalMs", totalMs);
         ret.put("unlockedEarlyByPin", unlockedEarly);
         ret.put("coopUnlockRequested", coopRequested);
+        ret.put("remainingMs", FocusGuardService.getActiveRemainingMs());
         call.resolve(ret);
     }
 

@@ -171,15 +171,21 @@ export function useCoopUnlock(params: UseCoopUnlockParams) {
   }, []);
 
   const coopLockAvailable = Boolean(enabled && (snapshot?.members.length ?? 0) >= 2);
+  // 断网（snapshot === null）时若会话已标记 coopLockRequired，严禁降级解除双人联锁
   const coopLockActive = Boolean(
     active &&
+      active.phase === 'focus' &&
+      active.forceLock &&
       active.coopLockRequired &&
-      shouldEnforceCoopLock({
-        enabled,
-        memberCount: snapshot?.members.length ?? 0,
-        forceLock: Boolean(active.forceLock),
-        phase: active.phase,
-      }),
+      enabled &&
+      (snapshot
+        ? shouldEnforceCoopLock({
+            enabled,
+            memberCount: snapshot.members.length,
+            forceLock: true,
+            phase: active.phase,
+          })
+        : true),
   );
 
   const incomingUnlockRequests = useMemo(() => {

@@ -23,7 +23,11 @@ import { RoomManageModals } from '../components/multiplayer/RoomManageModals';
 import { FocusLockModals } from '../components/focus/FocusLockModals';
 import { PinLockModal } from '../components/PinLockModal';
 import { AllowedAppsModal } from '../components/AllowedAppsModal';
-import { DEFAULT_MP_SERVER_URL, resolveInitialServerUrl } from '../utils/multiplayerApi';
+import {
+  DEFAULT_MP_SERVER_URL,
+  getMultiplayerExitBlockReason,
+  resolveInitialServerUrl,
+} from '../utils/multiplayerApi';
 import type { RoomFocusConfig } from '../types/multiplayer';
 
 export function MultiplayerPage() {
@@ -95,6 +99,14 @@ export function MultiplayerPage() {
   const ConnIcon = connBadge.Icon;
 
   const isOwner = Boolean(mp.snapshot && mp.user && mp.snapshot.room.ownerId === mp.user.id);
+  const exitBlockReason = getMultiplayerExitBlockReason({
+    active,
+    snapshot: mp.snapshot,
+    userId: mp.user?.id,
+    savedRoomCode: settings.multiplayerRoomCode,
+    savedRoomRole: settings.multiplayerRoomRole,
+    savedMemberCount: settings.multiplayerRoomMemberCount,
+  });
   const pinMode: 'custom' | 'random' = settings.focusLockPinMode ?? 'custom';
   const pinReady = pinMode === 'random' || Boolean(settings.focusLockPin);
 
@@ -153,8 +165,8 @@ export function MultiplayerPage() {
               <button
                 type="button"
                 onClick={() => {
-                  if (!isOwner && mp.snapshot && mp.snapshot.members.length >= 2) {
-                    toast('普通成员退出房间需先向任意 1 位队友发起双人密码申请，退房后再切换服务器', 'warning');
+                  if (exitBlockReason) {
+                    toast(exitBlockReason, 'warning');
                     return;
                   }
                   const confirmMsg =
@@ -214,6 +226,10 @@ export function MultiplayerPage() {
             <button
               type="button"
               onClick={() => {
+                if (exitBlockReason) {
+                  toast(exitBlockReason, 'warning');
+                  return;
+                }
                 if (mp.coopLockActive) {
                   toast('共学双人联锁专注进行中，不可重置或切换服务器', 'warning');
                   return;

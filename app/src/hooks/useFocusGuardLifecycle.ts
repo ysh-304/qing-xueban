@@ -5,7 +5,11 @@ import type { ActiveFocusState } from '../types/models';
 import { computeFocusTiming } from '../utils/dateAndStats';
 import { playFocusChime, triggerHaptic } from '../utils/feedback';
 import { subscribeAppActive } from '../utils/appLifecycle';
-import { consumeNativeGuardStats, isNativeFocusGuardRunning } from '../utils/focusGuard';
+import {
+  consumeNativeGuardStats,
+  getNativeGuardRemainingMs,
+  isNativeFocusGuardRunning,
+} from '../utils/focusGuard';
 import { syncStartNativeGuard } from '../utils/focusSessionBuilder';
 import type { TabKey } from '../context/AppDataContext';
 
@@ -55,6 +59,7 @@ export function useFocusGuardLifecycle(params: UseFocusGuardLifecycleParams) {
 
   const lastEventAtRef = useRef<number>(0);
   const webLeaveTimerRef = useRef<number | null>(null);
+  const checkingDueRef = useRef(false);
 
   const clearWebLeaveTimer = useCallback(() => {
     if (webLeaveTimerRef.current !== null) {
@@ -62,6 +67,40 @@ export function useFocusGuardLifecycle(params: UseFocusGuardLifecycleParams) {
       webLeaveTimerRef.current = null;
     }
   }, []);
+
+  // 到点前先向原生单调时钟核验真实剩余时长，防调快系统时间绕过强制锁机
+  const verifyDueAndComplete = useCallback(
+    (cur: ActiveFocusState, now: number) => {
+      if (!Capacitor.isNativePlatform() || !cur.forceLock || cur.phase !== 'focus' || cur.targetDurationSec <= 0) {
+        handleSessionCompleted(cur, now);
+        return;
+      }
+      if (checkingDueRef.current) return;
+      checkingDueRef.current = true;
+      void getNativeGuardRemainingMs(cur.sessionId)
+        .then((remainMs) => {
+          const latest = activeRef.current;
+          if (!latest || latest.sessionId !== cur.sessionId || !latest.isRunning) return;
+          if (remainMs !== null && remainMs > 3000) {
+            const targetMs = latest.targetDurationSec * 1000;
+            const nextAccum = Math.max(0, targetMs - remainMs);
+            setActive((prev) =>
+              prev && prev.sessionId === cur.sessionId
+                ? { ...prev, accumulatedMs: nextAccum, segmentStartedAt: Date.now() }
+                : prev,
+            );
+            setNowMs(Date.now());
+            toast('检测到系统时间变动，已按实际剩余时长继续锁机', 'warning');
+            return;
+          }
+          handleSessionCompleted(latest, Date.now());
+        })
+        .finally(() => {
+          checkingDueRef.current = false;
+        });
+    },
+    [activeRef, handleSessionCompleted, setActive, setNowMs, toast],
+  );
 
   // 冷启动恢复运行中会话时，自动核查并补拉起原生守护/计时通知服务
   useEffect(() => {
@@ -93,11 +132,11 @@ export function useFocusGuardLifecycle(params: UseFocusGuardLifecycleParams) {
       if (!cur || !cur.isRunning || cur.targetDurationSec <= 0) return;
       const timing = computeFocusTiming(cur, now);
       if (timing.isTimeUp) {
-        handleSessionCompleted(cur, now);
+        verifyDueAndComplete(cur, now);
       }
     }, 500);
     return () => window.clearInterval(id);
-  }, [active?.sessionId, active?.isRunning, activeRef, handleSessionCompleted, setNowMs]);
+  }, [active?.sessionId, active?.isRunning, activeRef, setNowMs, verifyDueAndComplete]);
 
   // 双通道监听切屏/退后台（合并防抖避免 Web 与 Capacitor 重复记分心）
   useEffect(() => {
@@ -138,7 +177,7 @@ export function useFocusGuardLifecycle(params: UseFocusGuardLifecycleParams) {
       setNowMs(now);
       const timing = computeFocusTiming(cur, now);
       if (cur.targetDurationSec > 0 && timing.isTimeUp) {
-        handleSessionCompleted(cur, now);
+        verifyDueAndComplete(cur, now);
         return;
       }
 
@@ -203,7 +242,6 @@ export function useFocusGuardLifecycle(params: UseFocusGuardLifecycleParams) {
   }, [
     activeRef,
     clearWebLeaveTimer,
-    handleSessionCompleted,
     setAbandonModalOpen,
     setActive,
     setActiveTab,
@@ -211,6 +249,7 @@ export function useFocusGuardLifecycle(params: UseFocusGuardLifecycleParams) {
     setNowMs,
     soundEnabled,
     toast,
+    verifyDueAndComplete,
     vibrateEnabled,
   ]);
 

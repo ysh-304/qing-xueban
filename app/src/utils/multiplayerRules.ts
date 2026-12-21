@@ -101,6 +101,42 @@ export const DEFAULT_MP_SERVER_URL: string = (
   (import.meta.env?.VITE_DEFAULT_MP_SERVER_URL as string | undefined) ?? ''
 ).trim();
 
+/** 可选：打包期注入默认共学服务接入暗号（仅在请求默认云服时附带 X-Access-Key） */
+export const DEFAULT_MP_ACCESS_KEY: string = (
+  (import.meta.env?.VITE_MP_ACCESS_KEY as string | undefined) ?? ''
+).trim();
+
+/** 判断当前是否允许关闭多人模式、重置/切换服务器或覆盖导入备份 */
+export function getMultiplayerExitBlockReason(params: {
+  active: ActiveFocusState | null;
+  snapshot: { room: { ownerId: string }; members: Array<unknown> } | null;
+  userId?: string | null;
+  savedRoomCode?: string;
+  savedRoomRole?: 'owner' | 'member' | '';
+  savedMemberCount?: number;
+}): string | undefined {
+  const { active, snapshot, userId, savedRoomCode, savedRoomRole, savedMemberCount } = params;
+  if (active && active.phase === 'focus' && active.forceLock && active.coopLockRequired) {
+    return '共学双人联锁专注进行中，请先完成或经队友验证解锁';
+  }
+  if (snapshot) {
+    const isOwner = Boolean(userId && snapshot.room.ownerId === userId);
+    if (!isOwner && snapshot.members.length >= 2) {
+      return '当前在共学房间内，请先在「共学」页发起双人密码退房后再操作';
+    }
+    return undefined;
+  }
+  if ((savedRoomCode ?? '').trim()) {
+    if (savedRoomRole === 'owner') {
+      return '当前未连上服务器，无法通知队友关闭房间，请联网后再操作';
+    }
+    if ((savedMemberCount ?? 2) >= 2) {
+      return '当前处于共学房间且未连上服务器，请先联网完成双人密码退房';
+    }
+  }
+  return undefined;
+}
+
 /** 解析初始共学服务端地址：优先使用用户已保存的自定义地址，其次回退内置默认地址 */
 export function resolveInitialServerUrl(
   savedUrl?: string,

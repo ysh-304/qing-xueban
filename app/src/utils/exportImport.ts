@@ -51,6 +51,15 @@ export function mergeImportedSettings(
     if (!incoming.multiplayerRoomCode && existing.multiplayerRoomCode) {
       merged.multiplayerRoomCode = existing.multiplayerRoomCode;
     }
+    if (!incoming.multiplayerRoomRole && existing.multiplayerRoomRole) {
+      merged.multiplayerRoomRole = existing.multiplayerRoomRole;
+    }
+    if (
+      (incoming.multiplayerRoomMemberCount === undefined || incoming.multiplayerRoomMemberCount === 0) &&
+      existing.multiplayerRoomMemberCount
+    ) {
+      merged.multiplayerRoomMemberCount = existing.multiplayerRoomMemberCount;
+    }
     if (existing.multiplayerEnabled && incoming.multiplayerEnabled === undefined) {
       merged.multiplayerEnabled = existing.multiplayerEnabled;
     }
@@ -197,15 +206,19 @@ export async function exportBackupJson(includeImages: boolean): Promise<{
   return { filename, mode, imageCount: imagesPayload?.length ?? 0 };
 }
 
-export async function importBackupJson(
-  jsonText: string,
-  mode: 'merge' | 'overwrite',
-): Promise<{
-  sessions: number;
-  tasks: number;
-  subjects: number;
-  images: number;
-}> {
+const MAX_BACKUP_BYTES = 30 * 1024 * 1024;
+
+function isRecordWithKey(item: unknown, key: 'id' | 'dateKey'): boolean {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+  const val = (item as Record<string, unknown>)[key];
+  return typeof val === 'string' && val.trim().length > 0;
+}
+
+/** 校验并预解析备份 JSON（清空旧库前调用，防止损坏备份导致本地数据丢失） */
+export async function validateAndDecodeBackupPayload(jsonText: string) {
+  if (jsonText.length > MAX_BACKUP_BYTES) {
+    throw new Error('备份文件过大（超过 30MB），请检查文件是否正确');
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(jsonText);
@@ -214,7 +227,7 @@ export async function importBackupJson(
   }
 
   const payload = parsed as Partial<BackupPayload>;
-  if (!payload || payload.app !== 'qingxueban' || !payload.data) {
+  if (!payload || typeof payload !== 'object' || payload.app !== 'qingxueban' || !payload.data || typeof payload.data !== 'object' || Array.isArray(payload.data)) {
     throw new Error('该文件不是轻学伴生成的有效备份');
   }
 
@@ -225,11 +238,57 @@ export async function importBackupJson(
   const countdowns = Array.isArray(d.countdowns) ? d.countdowns : [];
   const templates = Array.isArray(d.templates) ? d.templates : [];
   const dailySummaries = Array.isArray(d.dailySummaries) ? d.dailySummaries : [];
-  const settings = d.settings ?? createDefaultSettings();
+  const rawSettings = d.settings && typeof d.settings === 'object' && !Array.isArray(d.settings)
+    ? d.settings
+    : createDefaultSettings();
   const images = Array.isArray(d.images) ? d.images : [];
 
-  const existingSettings =
-    mode === 'merge' ? await getByKey<AppSettings>(STORES.settings, 'singleton') : undefined;
+  if (!subjects.every((x) => isRecordWithKey(x, 'id'))) throw new Error('备份中存在损坏的科目记录，已取消恢复');
+  if (!tasks.every((x) => isRecordWithKey(x, 'id'))) throw new Error('备份中存在损坏的待办记录，已取消恢复');
+  if (!sessions.every((x) => isRecordWithKey(x, 'id'))) throw new Error('备份中存在损坏的专注记录，已取消恢复');
+  if (!countdowns.every((x) => isRecordWithKey(x, 'id'))) throw new Error('备份中存在损坏的倒计时记录，已取消恢复');
+  if (!templates.every((x) => isRecordWithKey(x, 'id'))) throw new Error('备份中存在损坏的模板记录，已取消恢复');
+  if (!dailySummaries.every((x) => isRecordWithKey(x, 'dateKey'))) throw new Error('备份中存在损坏的汇总记录，已取消恢复');
+
+  const imageRecords: ProofImageRecord[] = [];
+  for (const img of images) {
+    if (!img || typeof img !== 'object' || !img.id || !img.dataUrl) {
+      throw new Error('备份中存在损坏的图片条目，已取消恢复');
+    }
+    let blob: Blob;
+    try {
+      blob = await dataUrlToBlob(img.dataUrl);
+    } catch {
+      throw new Error('备份中的图片数据已损坏，已取消恢复（本地原有数据未改动）');
+    }
+    imageRecords.push({
+      id: img.id,
+      blob,
+      mimeType: img.mimeType || blob.type || 'image/jpeg',
+      sizeBytes: blob.size,
+      width: img.width || 0,
+      height: img.height || 0,
+      createdAt: img.createdAt || Date.now(),
+    });
+  }
+
+  return { subjects, tasks, sessions, countdowns, templates, dailySummaries, settings: rawSettings, imageRecords };
+}
+
+export async function importBackupJson(
+  jsonText: string,
+  mode: 'merge' | 'overwrite',
+): Promise<{
+  sessions: number;
+  tasks: number;
+  subjects: number;
+  images: number;
+}> {
+  // 严格先校验与预解码全部数据及图片，通过后才允许清空原库
+  const { subjects, tasks, sessions, countdowns, templates, dailySummaries, settings, imageRecords } =
+    await validateAndDecodeBackupPayload(jsonText);
+
+  const existingSettings = await getByKey<AppSettings>(STORES.settings, 'singleton');
 
   if (mode === 'overwrite') {
     await Promise.all([
@@ -250,41 +309,37 @@ export async function importBackupJson(
   if (countdowns.length > 0) await putMany(STORES.countdowns, countdowns);
   if (templates.length > 0) await putMany(STORES.templates, templates);
   if (dailySummaries.length > 0) await putMany(STORES.dailySummaries, dailySummaries);
-  const nextSettings =
-    mode === 'overwrite'
-      ? { ...createDefaultSettings(), ...settings, id: 'singleton' as const }
-      : mergeImportedSettings(existingSettings, settings);
+
+  let nextSettings: AppSettings;
+  if (mode === 'overwrite') {
+    nextSettings = { ...createDefaultSettings(), ...settings, id: 'singleton' as const };
+    // 若当前仍处于共学房间内，覆盖导入不得洗掉联机凭证、房间角色与锁机密码
+    if (existingSettings?.multiplayerEnabled && existingSettings.multiplayerRoomCode) {
+      nextSettings.multiplayerEnabled = true;
+      nextSettings.multiplayerServerUrl = existingSettings.multiplayerServerUrl;
+      nextSettings.multiplayerToken = existingSettings.multiplayerToken;
+      nextSettings.multiplayerRoomCode = existingSettings.multiplayerRoomCode;
+      nextSettings.multiplayerRoomRole = existingSettings.multiplayerRoomRole;
+      nextSettings.multiplayerRoomMemberCount = existingSettings.multiplayerRoomMemberCount;
+      if (existingSettings.focusLockPin) nextSettings.focusLockPin = existingSettings.focusLockPin;
+      if (existingSettings.focusLockPinMode) nextSettings.focusLockPinMode = existingSettings.focusLockPinMode;
+    }
+  } else {
+    nextSettings = mergeImportedSettings(existingSettings, settings);
+  }
   await putOne(STORES.settings, nextSettings);
 
-  let restoredImages = 0;
-  if (images.length > 0) {
-    const records: ProofImageRecord[] = [];
-    for (const img of images) {
-      if (!img.id || !img.dataUrl) continue;
-      const blob = await dataUrlToBlob(img.dataUrl);
-      records.push({
-        id: img.id,
-        blob,
-        mimeType: img.mimeType || blob.type || 'image/jpeg',
-        sizeBytes: blob.size,
-        width: img.width || 0,
-        height: img.height || 0,
-        createdAt: img.createdAt || Date.now(),
-      });
-    }
-    if (records.length > 0) {
-      await putMany(STORES.proofImages, records);
-      restoredImages = records.length;
-    }
+  if (imageRecords.length > 0) {
+    await putMany(STORES.proofImages, imageRecords);
   }
 
-  await recomputeDailySummaries(settings.dailyGoalMin ?? 30, calculateFocusScore);
+  await recomputeDailySummaries(nextSettings.dailyGoalMin ?? 30, calculateFocusScore);
 
   return {
     sessions: sessions.length,
     tasks: tasks.length,
     subjects: subjects.length,
-    images: restoredImages,
+    images: imageRecords.length,
   };
 }
 

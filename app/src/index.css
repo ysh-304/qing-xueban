@@ -60,7 +60,7 @@
 }
 
 .animate-fade-in {
-  animation: qxb-fade-in 0.22s ease-out both;
+  animation: qxb-fade-in 0.22s ease-out backwards;
 }
 
 .animate-slide-up {

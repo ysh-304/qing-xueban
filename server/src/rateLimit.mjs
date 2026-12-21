@@ -11,6 +11,7 @@ export class IpRateLimiter {
   constructor(options = {}) {
     this.enabled = options.enabled !== false;
     this.trustProxy = Boolean(options.trustProxy);
+    this.maxBuckets = Number.isFinite(options.maxBuckets) && options.maxBuckets > 0 ? options.maxBuckets : 20_000;
     this.rules = { ...DEFAULT_RULES, ...(options.rules || {}) };
     this.buckets = new Map();
 
@@ -38,6 +39,13 @@ export class IpRateLimiter {
 
     let list = this.buckets.get(key);
     if (!list) {
+      if (this.buckets.size >= this.maxBuckets) {
+        this.prune(now);
+        if (this.buckets.size >= this.maxBuckets) {
+          const oldestKey = this.buckets.keys().next().value;
+          if (oldestKey !== undefined) this.buckets.delete(oldestKey);
+        }
+      }
       list = [];
       this.buckets.set(key, list);
     }

@@ -8,11 +8,13 @@ import type {
   UnlockRequest,
 } from '../types/multiplayer';
 import {
+  DEFAULT_MP_ACCESS_KEY,
   DEFAULT_MP_SERVER_URL,
   buildPresenceReport,
   computeGroupRoundTiming,
   computeLocalStudyStats,
   getIsoWeekKey,
+  getMultiplayerExitBlockReason,
   getWeekDateKeys,
   normalizeServerUrl,
   resolveEffectiveFocusRule,
@@ -22,11 +24,13 @@ import {
 } from './multiplayerRules';
 
 export {
+  DEFAULT_MP_ACCESS_KEY,
   DEFAULT_MP_SERVER_URL,
   buildPresenceReport,
   computeGroupRoundTiming,
   computeLocalStudyStats,
   getIsoWeekKey,
+  getMultiplayerExitBlockReason,
   getWeekDateKeys,
   normalizeServerUrl,
   resolveEffectiveFocusRule,
@@ -60,6 +64,15 @@ async function requestJson<T>(
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
     if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+    if (DEFAULT_MP_ACCESS_KEY && DEFAULT_MP_SERVER_URL) {
+      try {
+        if (base === normalizeServerUrl(DEFAULT_MP_SERVER_URL)) {
+          headers['X-Access-Key'] = DEFAULT_MP_ACCESS_KEY;
+        }
+      } catch {
+        // 忽略默认地址配置异常
+      }
+    }
     const res = await fetch(`${base}${path}`, {
       method: opts.method ?? 'GET',
       headers,
