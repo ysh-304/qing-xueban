@@ -1,0 +1,7 @@
+{
+    "version":  "2.2.0",
+    "publishedAt":  "2026-12-21",
+    "notes":  "1. 多人共学模式内置默认云端服务器，开启后免填 IP，起个昵称即可直接建队/6位码加队；2. 保留高级折叠入口支持随时切换自建服务器或一键恢复默认云服；3. 保持单人离线模式默认关闭与 100% 兼容",
+    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v2.2.0/QingXueBan-v2.2.0.apk",
+    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v2.2.0"
+}
