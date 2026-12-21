@@ -1,4 +1,4 @@
-import type { ActiveFocusState, FocusMode, FocusSession } from '../types/models';
+import type { ActiveFocusState, FocusFinishDraft, FocusMode, FocusSession } from '../types/models';
 import { DEFAULT_LOCK_MOTTO } from '../db/defaults';
 import { generateId } from '../db/imageStore';
 import { getLocalDateKey } from './dateAndStats';
@@ -53,6 +53,83 @@ export function syncStartNativeGuard(
     soundEnabled,
     vibrateEnabled,
   });
+}
+
+/** 将当前专注会话转为暂停且已解除强制锁机与联锁的状态 */
+export function buildPausedUnlockedState(
+  prev: ActiveFocusState,
+  now: number = Date.now(),
+): ActiveFocusState {
+  const extra =
+    prev.isRunning && prev.segmentStartedAt ? Math.max(0, now - prev.segmentStartedAt) : 0;
+  return {
+    ...prev,
+    isRunning: false,
+    accumulatedMs: prev.accumulatedMs + extra,
+    segmentStartedAt: null,
+    pauseStartedAt: prev.isRunning ? now : prev.pauseStartedAt,
+    lastLeftAppAt: null,
+    forceLock: false,
+    coopLockRequired: false,
+  };
+}
+
+/** 从进行中的专注状态构建结算草稿 */
+export function buildFinishDraftFromActive(params: {
+  current: ActiveFocusState;
+  finishedAt: number;
+  effectiveSec: number;
+  recommendedBreakMin: number;
+}): FocusFinishDraft {
+  const { current, finishedAt, effectiveSec, recommendedBreakMin } = params;
+  return {
+    mode: current.mode,
+    taskId: current.taskId,
+    taskTitle: current.taskTitle,
+    subjectId: current.subjectId,
+    targetDurationSec: current.targetDurationSec,
+    effectiveDurationSec: Math.max(1, effectiveSec),
+    startedAt: current.startedAt,
+    endedAt: finishedAt,
+    pausedTotalSec: Math.round(current.pausedTotalMs / 1000),
+    strictMode: current.strictMode,
+    distractionCount: current.distractionCount,
+    distractionTotalSec: Math.round(current.distractionTotalMs / 1000),
+    status: 'completed',
+    recommendedBreakMin,
+  };
+}
+
+/** 从刚完成的 5 分钟微起步构建结算草稿 */
+export function buildMicro5FinishDraft(
+  micro5: {
+    taskId?: string;
+    taskTitle: string;
+    subjectId: string;
+    startedAt: number;
+    endedAt: number;
+    distractionCount: number;
+    distractionTotalSec: number;
+    strictMode: boolean;
+  },
+  recommendedBreakMin: number,
+): FocusFinishDraft {
+  return {
+    mode: 'micro5',
+    taskId: micro5.taskId,
+    taskTitle: micro5.taskTitle,
+    subjectId: micro5.subjectId,
+    targetDurationSec: 300,
+    effectiveDurationSec: 300,
+    startedAt: micro5.startedAt,
+    endedAt: micro5.endedAt,
+    pausedTotalSec: 0,
+    strictMode: micro5.strictMode,
+    distractionCount: micro5.distractionCount,
+    distractionTotalSec: micro5.distractionTotalSec,
+    status: 'completed',
+    recommendedBreakMin,
+  };
 }
 
 export interface BuildFocusSessionInput {

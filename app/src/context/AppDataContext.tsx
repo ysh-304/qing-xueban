@@ -1,6 +1,4 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Capacitor } from '@capacitor/core';
-import { StatusBar, Style } from '@capacitor/status-bar';
 import type {
   AppSettings,
   DailySummary,
@@ -39,27 +37,18 @@ import {
   findYesterdayPendingTasks,
 } from '../utils/taskRollover';
 import { useTodayDateKey } from '../hooks/useTodayDateKey';
+import { mirrorTheme, useThemeSync } from '../hooks/useThemeSync';
+import { useWidgetSync, type WidgetLaunchSignal } from '../hooks/useWidgetSync';
 import {
   calculateFocusScore,
   calculateStreaks,
   shiftDateKey,
   type StreakInfo,
 } from '../utils/dateAndStats';
-import {
-  buildWidgetSnapshot,
-  consumeWidgetPending,
-  subscribeWidgetLaunch,
-  syncWidgetSnapshot,
-} from '../utils/widgetBridge';
-import { subscribeAppActive } from '../utils/appLifecycle';
 import { ToastOverlay, type ToastItem } from '../components/ToastOverlay';
 
 export type TabKey = 'today' | 'focus' | 'multiplayer' | 'review' | 'profile';
-
-export interface WidgetLaunchSignal {
-  type: 'new_task' | 'micro5';
-  seq: number;
-}
+export type { WidgetLaunchSignal };
 
 interface AppDataContextValue {
   ready: boolean;
@@ -107,20 +96,6 @@ interface AppDataContextValue {
 
 const AppDataContext = createContext<AppDataContextValue | null>(null);
 
-function resolveIsDark(theme: AppSettings['theme']): boolean {
-  if (theme === 'dark') return true;
-  if (theme === 'light') return false;
-  return Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
-}
-
-function mirrorTheme(theme: AppSettings['theme']): void {
-  try {
-    localStorage.setItem('qxb_theme', theme);
-  } catch {
-    // 忽略本地镜像异常
-  }
-}
-
 export function AppDataProvider({ children }: { children: React.ReactNode }) {
   const todayKey = useTodayDateKey();
   const [ready, setReady] = useState(false);
@@ -135,7 +110,6 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
   const settingsWriteChainRef = useRef<Promise<unknown>>(Promise.resolve());
-  const [widgetFlushed, setWidgetFlushed] = useState(false);
   const [storageStats, setStorageStats] = useState<StorageStats>({
     dataBytesEstimate: 0,
     imageBytes: 0,
@@ -144,9 +118,6 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     taskCount: 0,
   });
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [systemDarkTick, setSystemDarkTick] = useState(0);
-  const [widgetLaunchSignal, setWidgetLaunchSignal] = useState<WidgetLaunchSignal | null>(null);
-  const launchSeqRef = useRef(0);
 
   const toast = useCallback((message: string, tone: 'info' | 'success' | 'warning' = 'info') => {
     const id = Date.now() + Math.floor(Math.random() * 1000);
@@ -225,28 +196,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     };
   }, [applyLoadedData]);
 
-  useEffect(() => {
-    if (!window.matchMedia) return;
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const handler = () => setSystemDarkTick((n) => n + 1);
-    mq.addEventListener?.('change', handler);
-    return () => mq.removeEventListener?.('change', handler);
-  }, []);
-
-  const isDark = useMemo(() => {
-    void systemDarkTick;
-    return resolveIsDark(settings.theme);
-  }, [settings.theme, systemDarkTick]);
-
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', isDark);
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', isDark ? '#0F172A' : '#1E3A8A');
-    if (Capacitor.isNativePlatform()) {
-      StatusBar.setStyle({ style: Style.Dark }).catch(() => {});
-      StatusBar.setBackgroundColor({ color: isDark ? '#0F172A' : '#1E3A8A' }).catch(() => {});
-    }
-  }, [isDark]);
-
+  const isDark = useThemeSync(settings.theme);
   const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
   const streakInfo = useMemo(() => calculateStreaks(dailySummaries, todayKey), [dailySummaries, todayKey]);
 
@@ -405,9 +355,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         const related = tasks
           .filter((t) => t.id !== taskId && t.repeatDaily && t.title.trim() === titleKey)
           .map((t) => ({ ...t, repeatDaily: false, updatedAt: now }));
-        if (related.length > 0) {
-          await putMany(STORES.tasks, related);
-        }
+        if (related.length > 0) await putMany(STORES.tasks, related);
       }
       await refreshAfterWrite(settingsRef.current.dailyGoalMin);
     },
@@ -557,97 +505,21 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     [settings, toast, updateSettings],
   );
 
-  const clearWidgetLaunchSignal = useCallback(() => setWidgetLaunchSignal(null), []);
-
-  const currentWidgetSnap = useCallback(
-    () =>
-      buildWidgetSnapshot({
-        todayKey,
-        isDark,
-        tasks,
-        sessions,
-        subjects,
-        countdowns,
-        dailyGoalMin: settings.dailyGoalMin,
-        streakDays: streakInfo.currentStreak,
-      }),
-    [todayKey, isDark, tasks, sessions, subjects, countdowns, settings.dailyGoalMin, streakInfo.currentStreak],
-  );
-
-  const syncWidgetNow = useCallback(async () => {
-    const ok = await syncWidgetSnapshot(currentWidgetSnap());
-    toast(ok ? '已同步最新待办到手机桌面小组件' : '请在安卓手机版中添加桌面小组件后使用', ok ? 'success' : 'info');
-  }, [currentWidgetSnap, toast]);
-
-  useEffect(() => {
-    if (!ready || !widgetFlushed) return;
-    void syncWidgetSnapshot(currentWidgetSnap());
-  }, [ready, widgetFlushed, currentWidgetSnap]);
-
-  const applyWidgetLaunch = useCallback((actionType: 'new_task' | 'micro5' | 'start_focus') => {
-    if (actionType === 'start_focus') {
-      setActiveTab('focus');
-    } else {
-      setActiveTab('today');
-      launchSeqRef.current += 1;
-      setWidgetLaunchSignal({ type: actionType, seq: launchSeqRef.current });
-    }
-  }, []);
-
-  const flushWidgetPending = useCallback(async () => {
-    if (!Capacitor.isNativePlatform()) return;
-    const { toggles, launchAction } = await consumeWidgetPending();
-    if (toggles.length > 0) {
-      const latestMap = new Map<string, boolean>();
-      for (const evt of toggles) {
-        if (evt.taskId) latestMap.set(evt.taskId, Boolean(evt.completed));
-      }
-      let changed = 0;
-      const now = Date.now();
-      for (const [taskId, completed] of latestMap.entries()) {
-        const target = await getByKey<StudyTask>(STORES.tasks, taskId);
-        if (!target || target.completed === completed) continue;
-        await putOne<StudyTask>(STORES.tasks, {
-          ...target,
-          completed,
-          completedAt: completed ? now : undefined,
-          updatedAt: now,
-        });
-        changed += 1;
-      }
-      if (changed > 0) {
-        await refreshAfterWrite(settingsRef.current.dailyGoalMin);
-        toast(`已同步桌面小组件勾选的 ${changed} 项待办`, 'success');
-      }
-    }
-    if (launchAction) {
-      applyWidgetLaunch(launchAction.type);
-    }
-  }, [applyWidgetLaunch, refreshAfterWrite, toast]);
-
-  useEffect(() => {
-    if (!ready) return;
-    let alive = true;
-    void flushWidgetPending().finally(() => {
-      if (alive) setWidgetFlushed(true);
-    });
-    if (!Capacitor.isNativePlatform()) {
-      return () => {
-        alive = false;
-      };
-    }
-    const unsubActive = subscribeAppActive(() => {
-      void flushWidgetPending();
-    });
-    const unsubLaunch = subscribeWidgetLaunch((action) => {
-      applyWidgetLaunch(action.type);
-    });
-    return () => {
-      alive = false;
-      unsubActive();
-      unsubLaunch();
-    };
-  }, [ready, flushWidgetPending, applyWidgetLaunch]);
+  const { widgetLaunchSignal, clearWidgetLaunchSignal, syncWidgetNow } = useWidgetSync({
+    ready,
+    todayKey,
+    isDark,
+    tasks,
+    sessions,
+    subjects,
+    countdowns,
+    dailyGoalMin: settings.dailyGoalMin,
+    streakDays: streakInfo.currentStreak,
+    settingsRef,
+    refreshAfterWrite,
+    setActiveTab,
+    toast,
+  });
 
   const value = useMemo<AppDataContextValue>(
     () => ({

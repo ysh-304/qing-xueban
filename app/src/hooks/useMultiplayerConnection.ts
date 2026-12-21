@@ -23,7 +23,6 @@ interface UseMultiplayerConnectionParams {
   refreshRoom: () => Promise<void>;
   onSnapshot: (snapshot: RoomSnapshot | null) => void;
   onErrorText: (text: string) => void;
-  onResetLocalRoom: () => Promise<void>;
   onClearRoomState: () => void;
   onUnlockRequest: (req: UnlockRequest) => void;
   onUnlockResolved: (req: UnlockRequest) => void;
@@ -37,28 +36,7 @@ interface UseMultiplayerConnectionParams {
 
 /** 管理共学 WebSocket 连接生命周期、防抖状态上报与断线重连补偿同步 */
 export function useMultiplayerConnection(params: UseMultiplayerConnectionParams) {
-  const {
-    enabled,
-    serverUrl,
-    token,
-    user,
-    soundEnabled,
-    vibrateEnabled,
-    buildPresence,
-    refreshRoom,
-    onSnapshot,
-    onErrorText,
-    onResetLocalRoom,
-    onClearRoomState,
-    onUnlockRequest,
-    onUnlockResolved,
-    onUnlockSync,
-    onGroupFocusStarted,
-    onGroupFocusStopped,
-    onRoomClosed,
-    onKicked,
-    toast,
-  } = params;
+  const { enabled, serverUrl, token, user, buildPresence } = params;
 
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
   const wsRef = useRef<MultiplayerWsClient | null>(null);
@@ -66,39 +44,8 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
   const lastPresenceJsonRef = useRef<string>('');
   const initialConnectHandledRef = useRef(false);
 
-  const userRef = useRef(user);
-  const soundRef = useRef(soundEnabled);
-  const vibrateRef = useRef(vibrateEnabled);
-  const refreshRoomRef = useRef(refreshRoom);
-  const onSnapshotRef = useRef(onSnapshot);
-  const onErrorTextRef = useRef(onErrorText);
-  const onResetLocalRoomRef = useRef(onResetLocalRoom);
-  const onClearRoomStateRef = useRef(onClearRoomState);
-  const onUnlockRequestRef = useRef(onUnlockRequest);
-  const onUnlockResolvedRef = useRef(onUnlockResolved);
-  const onUnlockSyncRef = useRef(onUnlockSync);
-  const onGroupFocusStartedRef = useRef(onGroupFocusStarted);
-  const onGroupFocusStoppedRef = useRef(onGroupFocusStopped);
-  const onRoomClosedRef = useRef(onRoomClosed);
-  const onKickedRef = useRef(onKicked);
-  const toastRef = useRef(toast);
-
-  userRef.current = user;
-  soundRef.current = soundEnabled;
-  vibrateRef.current = vibrateEnabled;
-  refreshRoomRef.current = refreshRoom;
-  onSnapshotRef.current = onSnapshot;
-  onErrorTextRef.current = onErrorText;
-  onResetLocalRoomRef.current = onResetLocalRoom;
-  onClearRoomStateRef.current = onClearRoomState;
-  onUnlockRequestRef.current = onUnlockRequest;
-  onUnlockResolvedRef.current = onUnlockResolved;
-  onUnlockSyncRef.current = onUnlockSync;
-  onGroupFocusStartedRef.current = onGroupFocusStarted;
-  onGroupFocusStoppedRef.current = onGroupFocusStopped;
-  onRoomClosedRef.current = onRoomClosed;
-  onKickedRef.current = onKicked;
-  toastRef.current = toast;
+  const latestRef = useRef(params);
+  latestRef.current = params;
 
   const clearPresenceTimer = useCallback(() => {
     if (presenceTimerRef.current !== null) {
@@ -144,7 +91,7 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
       initialConnectHandledRef.current = false;
       setConnectionState('disconnected');
       if (!enabled) {
-        onClearRoomStateRef.current();
+        latestRef.current.onClearRoomState();
       }
       return;
     }
@@ -157,38 +104,38 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
           void sendPresenceNowRef.current(true);
           // 断线重连成功时补拉一次 /api/me，确保断线期审批结果与状态零丢失
           if (initialConnectHandledRef.current) {
-            void refreshRoomRef.current();
+            void latestRef.current.refreshRoom();
           } else {
             initialConnectHandledRef.current = true;
           }
         }
       },
       onMessage: (msg) => {
+        const cur = latestRef.current;
         if (msg.type === 'room_snapshot') {
-          onSnapshotRef.current(msg.snapshot);
-          onErrorTextRef.current('');
+          cur.onSnapshot(msg.snapshot);
+          cur.onErrorText('');
         } else if (msg.type === 'unlock_sync') {
-          onUnlockSyncRef.current(Array.isArray(msg.requests) ? msg.requests : []);
+          cur.onUnlockSync(Array.isArray(msg.requests) ? msg.requests : []);
         } else if (msg.type === 'group_focus_started') {
-          onSnapshotRef.current(msg.snapshot);
-          onErrorTextRef.current('');
-          onGroupFocusStartedRef.current(msg.round, msg.snapshot);
+          cur.onSnapshot(msg.snapshot);
+          cur.onErrorText('');
+          cur.onGroupFocusStarted(msg.round, msg.snapshot);
         } else if (msg.type === 'group_focus_stopped') {
-          onSnapshotRef.current(msg.snapshot);
-          onErrorTextRef.current('');
-          onGroupFocusStoppedRef.current(msg.roundId, msg.snapshot);
+          cur.onSnapshot(msg.snapshot);
+          cur.onErrorText('');
+          cur.onGroupFocusStopped(msg.roundId, msg.snapshot);
         } else if (msg.type === 'room_closed') {
-          onRoomClosedRef.current(msg.roomCode, msg.closedByUserId, msg.closedByNickname);
+          cur.onRoomClosed(msg.roomCode, msg.closedByUserId, msg.closedByNickname);
         } else if (msg.type === 'kicked') {
-          onKickedRef.current(msg.roomCode);
+          cur.onKicked(msg.roomCode);
         } else if (msg.type === 'unlock_request') {
           const req = msg.request;
-          onUnlockRequestRef.current(req);
-          const myId = userRef.current?.id;
-          if (req.targetUserId === myId && req.status === 'pending') {
-            playFocusChime(soundRef.current);
-            triggerHaptic(vibrateRef.current, [140, 80, 140]);
-            toastRef.current(
+          cur.onUnlockRequest(req);
+          if (req.targetUserId === cur.user?.id && req.status === 'pending') {
+            playFocusChime(cur.soundEnabled);
+            triggerHaptic(cur.vibrateEnabled, [140, 80, 140]);
+            cur.toast(
               req.action === 'leave_room'
                 ? `${req.requesterNickname} 申请退出共学房间，请输密码审批`
                 : `${req.requesterNickname} 邀请你输入密码协助解锁`,
@@ -197,17 +144,16 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
           }
         } else if (msg.type === 'unlock_resolved') {
           const req = msg.request;
-          onUnlockResolvedRef.current(req);
-          const myId = userRef.current?.id;
-          if (req.requesterId === myId) {
+          cur.onUnlockResolved(req);
+          if (req.requesterId === cur.user?.id) {
             if (req.status === 'approved') {
-              playFocusChime(soundRef.current);
-              triggerHaptic(vibrateRef.current, [80, 60, 120]);
+              playFocusChime(cur.soundEnabled);
+              triggerHaptic(cur.vibrateEnabled, [80, 60, 120]);
               if (req.action !== 'leave_room') {
-                toastRef.current(`${req.targetNickname} 已输密码同意解锁`, 'success');
+                cur.toast(`${req.targetNickname} 已输密码同意解锁`, 'success');
               }
             } else if (req.status === 'rejected') {
-              toastRef.current(
+              cur.toast(
                 req.action === 'leave_room'
                   ? `${req.targetNickname} 暂未同意你的退房申请`
                   : `${req.targetNickname} 暂未同意本次解锁，请继续专注`,
@@ -219,12 +165,12 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
       },
     });
     wsRef.current = client;
-    void refreshRoomRef.current();
+    void latestRef.current.refreshRoom();
     client.connect(serverUrl, token);
 
     const unsubActive = subscribeAppActive(() => {
       client.reconnectNow();
-      void refreshRoomRef.current();
+      void latestRef.current.refreshRoom();
     });
 
     return () => {

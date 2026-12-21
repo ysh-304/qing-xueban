@@ -1,21 +1,22 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Clock, ShieldAlert } from 'lucide-react';
 import { useAppData } from '../context/AppDataContext';
 import { useFocus, useFocusClock } from '../context/FocusContext';
 import { useMultiplayer } from '../context/MultiplayerContext';
 import { useFocusGuardControls } from '../hooks/useFocusGuardControls';
+import { useFocusLockGate } from '../hooks/useFocusLockGate';
 import { FocusTimerCard } from '../components/focus/FocusTimerCard';
 import { FocusSetupPanel } from '../components/focus/FocusSetupPanel';
 import { FocusActiveExtras } from '../components/focus/FocusActiveExtras';
+import { FocusLockModals } from '../components/focus/FocusLockModals';
 import { ImmersiveClockModal } from '../components/focus/ImmersiveClockModal';
-import { CoopUnlockModal } from '../components/focus/CoopUnlockModal';
 import { PinLockModal } from '../components/PinLockModal';
 import { LockMottoModal } from '../components/LockMottoModal';
 import { AllowedAppsModal } from '../components/AllowedAppsModal';
 import { computeFocusTiming } from '../utils/dateAndStats';
 import { resolveEffectiveFocusRule } from '../utils/multiplayerApi';
 import type { FocusMode } from '../types/models';
-import type { RoomFocusMode, UnlockAction } from '../types/multiplayer';
+import type { RoomFocusMode } from '../types/multiplayer';
 
 const MODE_TABS: Array<{ key: FocusMode; label: string }> = [
   { key: 'pomodoro', label: '番茄钟' },
@@ -41,6 +42,16 @@ export function FocusPage() {
   const mp = useMultiplayer();
   const guard = useFocusGuardControls();
 
+  const lockGate = useFocusLockGate({
+    active,
+    coopLockAvailable: mp.coopLockAvailable,
+    hasRoomContext: Boolean(mp.snapshot && mp.user),
+    approvedUnlockRequest: mp.approvedUnlockRequest,
+    togglePause,
+    finishNow,
+    openAbandonModal,
+  });
+
   const [selectedMode, setSelectedMode] = useState<FocusMode>(
     settings.defaultFocusMode && settings.defaultFocusMode !== 'manual' ? settings.defaultFocusMode : 'pomodoro',
   );
@@ -53,56 +64,21 @@ export function FocusPage() {
   const [mottoModalOpen, setMottoModalOpen] = useState<boolean>(false);
   const [allowedAppsModalOpen, setAllowedAppsModalOpen] = useState<boolean>(false);
   const [immersiveOpen, setImmersiveOpen] = useState<boolean>(false);
-  const [pendingAction, setPendingAction] = useState<'pause' | 'finish' | 'abandon' | null>(null);
-  const [coopUnlockOpen, setCoopUnlockOpen] = useState<boolean>(false);
-  const [coopUnlockAction, setCoopUnlockAction] = useState<UnlockAction>('abandon');
-
-  const guardAction = useCallback(
-    (action: 'pause' | 'finish' | 'abandon') => {
-      // 暂停态点击「继续专注」无需重新验证密码或惊动队友
-      if (action === 'pause' && active && !active.isRunning) {
-        togglePause();
-        return;
-      }
-      if (active?.forceLock && active.phase === 'focus') {
-        if (active.coopLockRequired && mp.coopLockAvailable && mp.snapshot && mp.user) {
-          setCoopUnlockAction(action);
-          setCoopUnlockOpen(true);
-          return;
-        }
-        setPendingAction(action);
-        return;
-      }
-      if (action === 'pause') togglePause();
-      else if (action === 'finish') finishNow();
-      else openAbandonModal();
-    },
-    [active, finishNow, mp.coopLockAvailable, mp.snapshot, mp.user, openAbandonModal, togglePause],
-  );
 
   // 原生锁屏遮罩拉起联锁解锁流程
   useEffect(() => {
     if (coopUnlockTriggerSeq <= 0 || !active?.coopLockRequired) return;
     clearCoopUnlockTrigger();
-    setCoopUnlockAction('abandon');
-    setCoopUnlockOpen(true);
-  }, [active?.coopLockRequired, clearCoopUnlockTrigger, coopUnlockTriggerSeq]);
+    lockGate.openCoopUnlock('abandon');
+  }, [active?.coopLockRequired, clearCoopUnlockTrigger, coopUnlockTriggerSeq, lockGate.openCoopUnlock]);
 
   // 顶部悬浮胶囊跨页触发锁机校验
   useEffect(() => {
     if (!guardedActionRequest) return;
     const req = guardedActionRequest;
     clearGuardedActionRequest();
-    guardAction(req.action);
-  }, [clearGuardedActionRequest, guardAction, guardedActionRequest]);
-
-  // 审批生效消费已上移至 AppShell，本页仅负责关闭相关弹窗
-  useEffect(() => {
-    if (mp.approvedUnlockRequest && active && mp.approvedUnlockRequest.sessionId === active.sessionId) {
-      setCoopUnlockOpen(false);
-      setPendingAction(null);
-    }
-  }, [active, mp.approvedUnlockRequest]);
+    lockGate.guardAction(req.action);
+  }, [clearGuardedActionRequest, guardedActionRequest, lockGate.guardAction]);
 
   const todayTasks = useMemo(
     () => tasks.filter((t) => t.dateKey === todayKey && !t.completed),
@@ -110,8 +86,7 @@ export function FocusPage() {
   );
 
   const activeTiming = active ? computeFocusTiming(active, nowMs) : null;
-  const personalMode: RoomFocusMode =
-    selectedMode === 'manual' ? 'pomodoro' : selectedMode;
+  const personalMode: RoomFocusMode = selectedMode === 'manual' ? 'pomodoro' : selectedMode;
   const effectiveRule = resolveEffectiveFocusRule(
     {
       mode: personalMode,
@@ -197,7 +172,7 @@ export function FocusPage() {
         progress={progress}
         previewSubtitle={previewSubtitle}
         onStart={handleStart}
-        onGuardAction={guardAction}
+        onGuardAction={lockGate.guardAction}
         onOpenImmersiveClock={() => setImmersiveOpen(true)}
       />
 
@@ -250,10 +225,7 @@ export function FocusPage() {
 
       {active && active.phase === 'focus' && active.coopLockRequired && mp.coopLockAvailable && (
         <div
-          onClick={() => {
-            setCoopUnlockAction(mp.outgoingUnlockRequest?.action ?? 'abandon');
-            setCoopUnlockOpen(true);
-          }}
+          onClick={() => lockGate.openCoopUnlock(mp.outgoingUnlockRequest?.action ?? 'abandon')}
           className="flex cursor-pointer items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200"
         >
           <span className="flex items-center gap-2 font-medium">
@@ -307,7 +279,7 @@ export function FocusPage() {
         progress={progress}
         fallbackMotto={guard.lockMotto}
         onClose={() => setImmersiveOpen(false)}
-        onTogglePause={() => guardAction('pause')}
+        onTogglePause={() => lockGate.guardAction('pause')}
         onLaunchAllowedApp={(pkg, name) => void guard.launchAllowedApp(pkg, name)}
       />
 
@@ -321,46 +293,21 @@ export function FocusPage() {
         }}
       />
 
-      <PinLockModal
-        open={pendingAction !== null}
-        mode="verify"
-        expectedPin={active?.activeLockPin ?? ''}
-        pinMode={active?.activeLockPinMode ?? 'custom'}
-        lockMotto={active?.lockMotto ?? guard.lockMotto}
-        cooldownKey={`focus_${active?.sessionId ?? 'verify'}`}
-        actionLabel={
-          pendingAction === 'pause'
-            ? '暂停专注'
-            : pendingAction === 'finish'
-              ? '提前结算'
-              : '放弃专注'
-        }
-        onClose={() => setPendingAction(null)}
-        onSuccess={() => {
-          const act = pendingAction;
-          setPendingAction(null);
-          if (act === 'pause') togglePause();
-          else if (act === 'finish') finishNow();
-          else if (act === 'abandon') openAbandonModal();
-        }}
+      <FocusLockModals
+        active={active}
+        pendingAction={lockGate.pendingAction}
+        coopUnlockOpen={lockGate.coopUnlockOpen}
+        coopUnlockAction={lockGate.coopUnlockAction}
+        lockMotto={guard.lockMotto}
+        members={mp.snapshot?.members}
+        currentUserId={mp.user?.id}
+        pendingRequest={mp.outgoingUnlockRequest}
+        onCloseVerify={lockGate.closeVerifyPin}
+        onVerifySuccess={lockGate.confirmVerifyPin}
+        onCloseCoop={lockGate.closeCoopUnlock}
+        onSubmitCoopRequest={mp.requestCoopUnlock}
+        onCancelCoopRequest={mp.cancelCoopUnlock}
       />
-
-      {active && mp.snapshot && mp.user && (
-        <CoopUnlockModal
-          open={coopUnlockOpen}
-          action={coopUnlockAction}
-          sessionId={active.sessionId}
-          expectedPin={active.activeLockPin ?? ''}
-          pinMode={active.activeLockPinMode ?? 'custom'}
-          lockMotto={active.lockMotto ?? guard.lockMotto}
-          members={mp.snapshot.members}
-          currentUserId={mp.user.id}
-          pendingRequest={mp.outgoingUnlockRequest}
-          onClose={() => setCoopUnlockOpen(false)}
-          onSubmitRequest={mp.requestCoopUnlock}
-          onCancelRequest={mp.cancelCoopUnlock}
-        />
-      )}
     </div>
   );
 }

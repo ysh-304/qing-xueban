@@ -3,7 +3,10 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { initSchema } from './db/schema.mjs';
 import { UnlockRepo } from './db/unlockRepo.mjs';
+import { UserRepo } from './db/userRepo.mjs';
 import { RoomRepo } from './db/roomRepo.mjs';
+import { PresenceRepo } from './db/presenceRepo.mjs';
+import { RoomExtrasRepo } from './db/roomExtrasRepo.mjs';
 
 /** 基于 node:sqlite 的轻量数据访问层薄门面 */
 export class MultiplayerDb {
@@ -16,9 +19,12 @@ export class MultiplayerDb {
     this.unlockRepo = new UnlockRepo(this.db, {
       unlockCooldownMs: options.unlockCooldownMs,
     });
+    this.userRepo = new UserRepo(this.db);
     this.roomRepo = new RoomRepo(this.db, this.unlockRepo, {
       maxRooms: Number.isFinite(options.maxRooms) ? options.maxRooms : 500,
     });
+    this.presenceRepo = new PresenceRepo(this.db);
+    this.roomExtrasRepo = new RoomExtrasRepo(this.db);
   }
 
   close() {
@@ -26,15 +32,15 @@ export class MultiplayerDb {
   }
 
   createUser(payload) {
-    return this.roomRepo.createUser(payload);
+    return this.userRepo.createUser(payload);
   }
 
   getUserByToken(token) {
-    return this.roomRepo.getUserByToken(token);
+    return this.userRepo.getUserByToken(token);
   }
 
   updateUserProfile(userId, patch) {
-    return this.roomRepo.updateUserProfile(userId, patch);
+    return this.userRepo.updateUserProfile(userId, patch);
   }
 
   getUserRoomCode(userId) {
@@ -78,7 +84,7 @@ export class MultiplayerDb {
   }
 
   upsertPresence(userId, payload) {
-    return this.roomRepo.upsertPresence(userId, payload);
+    return this.presenceRepo.upsertPresence(userId, payload);
   }
 
   expireStaleUnlockRequests(now) {
@@ -110,18 +116,18 @@ export class MultiplayerDb {
   }
 
   createInteraction(fromUserId, rawCode, payload) {
-    return this.roomRepo.createInteraction(fromUserId, rawCode, payload);
+    return this.roomExtrasRepo.createInteraction(fromUserId, rawCode, payload);
   }
 
   shareTemplate(authorId, rawCode, tpl) {
-    return this.roomRepo.shareTemplate(authorId, rawCode, tpl);
+    return this.roomExtrasRepo.shareTemplate(authorId, rawCode, tpl);
   }
 
   deleteTemplate(userId, rawCode, templateId) {
-    return this.roomRepo.deleteTemplate(userId, rawCode, templateId);
+    return this.roomExtrasRepo.deleteTemplate(userId, rawCode, templateId);
   }
 
   getRoomSnapshot(rawCode, onlineUserIds) {
-    return this.roomRepo.getRoomSnapshot(rawCode, onlineUserIds);
+    return this.presenceRepo.getRoomSnapshot(rawCode, onlineUserIds);
   }
 }

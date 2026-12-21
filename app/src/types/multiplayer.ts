@@ -1,8 +1,4 @@
-import type { PlanTemplateItem } from './models';
-
 export type PresenceStatus = 'idle' | 'focusing' | 'paused' | 'break';
-
-export type InteractionKind = 'nudge' | 'cheer' | 'coffee';
 
 export type UnlockAction = 'pause' | 'finish' | 'abandon' | 'leave_room';
 
@@ -79,39 +75,12 @@ export interface RoomMemberView {
   presence: MemberPresence;
 }
 
-export interface RoomInteraction {
-  id: string;
-  roomCode: string;
-  fromUserId: string;
-  fromNickname: string;
-  fromAvatarColor: string;
-  toUserId: string | null;
-  toNickname: string | null;
-  kind: InteractionKind;
-  message: string;
-  createdAt: number;
-}
-
-export interface RoomSharedTemplate {
-  id: string;
-  roomCode: string;
-  authorId: string;
-  authorNickname: string;
-  name: string;
-  category: string;
-  description: string;
-  items: PlanTemplateItem[];
-  createdAt: number;
-}
-
 export interface RoomSnapshot {
   room: RoomInfo;
   weekKey: string;
   teamTodayMinutes: number;
   teamWeekMinutes: number;
   members: RoomMemberView[];
-  interactions: RoomInteraction[];
-  templates: RoomSharedTemplate[];
   serverTime: number;
 }
 
@@ -156,7 +125,6 @@ export type WsServerMessage =
   | { type: 'connected'; serverTime: number }
   | { type: 'pong'; serverTime: number }
   | { type: 'room_snapshot'; snapshot: RoomSnapshot }
-  | { type: 'interaction'; interaction: RoomInteraction }
   | { type: 'unlock_request'; request: UnlockRequest }
   | { type: 'unlock_resolved'; request: UnlockRequest }
   | { type: 'unlock_sync'; requests: UnlockRequest[] }
