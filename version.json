@@ -1,8 +1,8 @@
 {
-    "version":  "2.5.0",
+    "version":  "2.6.0",
     "publishedAt":  "2026-12-21",
-    "notes":  "1. 新增房主「关闭房间」权限：房主可一键关闭整个共学房间，全员实时退出并自动解除锁机守护；2. 修复双人联锁中房主踢不掉队友及无法直接结束本轮的问题，房主随时可移出成员与结束全队专注；3. 修复右上角切换/重置服务器与关闭多人开关残留离线僵尸成员的问题；4. 新增普通成员双人纯数字密码退房机制：可任选房内 1 位队友发起申请，双方验密同意后原子退出并即时刷新房间列表",
-    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v2.5.0/QingXueBan-v2.5.0.apk",
-    "apkSha256":  "b05691495f00c2489a75ee82e09e170379c63eb8f97035d542d25d2f29f670a9",
-    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v2.5.0"
+    "notes":  "全项目前后端模块化重构整合与代码瘦身（零功能改动）：拆分超大上下文、仓储、路由与页面组件，提取共享锁机弹窗组并清理死代码与重复逻辑",
+    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v2.6.0/QingXueBan-v2.6.0.apk",
+    "apkSha256":  "d2cdf2a876a6736cce73c5212eda3c36379155d8cbf9203a5b83d6b0076bfef5",
+    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v2.6.0"
 }
