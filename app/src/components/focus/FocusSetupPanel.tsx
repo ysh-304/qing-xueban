@@ -25,6 +25,7 @@ interface FocusSetupPanelProps {
   lockMotto: string;
   allowedApps: AllowedAppItem[];
   perms: FocusGuardPermissions;
+  lockedByGroup?: { teamName: string; onGoMultiplayer: () => void };
   onChangePomodoroMin: (min: number) => void;
   onChangeCountdownMin: (min: number) => void;
   onChangeTaskId: (id: string) => void;
@@ -60,10 +61,27 @@ export function FocusSetupPanel(props: FocusSetupPanelProps) {
     lockMotto,
     allowedApps,
     perms,
+    lockedByGroup,
   } = props;
+  const isGroupLocked = Boolean(lockedByGroup);
 
   return (
     <section className="space-y-3 rounded-3xl border border-slate-200/80 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      {lockedByGroup && (
+        <div className="flex items-center justify-between gap-2 rounded-2xl border border-blue-200 bg-blue-50/90 px-3 py-2 text-xs text-blue-900 dark:border-blue-800/70 dark:bg-blue-950/40 dark:text-sky-200">
+          <span className="truncate font-medium">
+            已锁定「{lockedByGroup.teamName}」全组统一专注规则
+          </span>
+          <button
+            type="button"
+            onClick={lockedByGroup.onGoMultiplayer}
+            className="shrink-0 font-bold text-blue-700 hover:underline dark:text-sky-300"
+          >
+            去共学页 →
+          </button>
+        </div>
+      )}
+
       {selectedMode === 'pomodoro' && (
         <div>
           <div className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
@@ -82,8 +100,9 @@ export function FocusSetupPanel(props: FocusSetupPanelProps) {
                 <button
                   key={m}
                   type="button"
+                  disabled={isGroupLocked}
                   onClick={() => props.onChangePomodoroMin(m)}
-                  className={`rounded-xl px-3 py-2 text-xs font-semibold tabular-nums transition ${
+                  className={`rounded-xl px-3 py-2 text-xs font-semibold tabular-nums transition disabled:opacity-60 ${
                     pomodoroMin === m
                       ? 'bg-blue-700 text-white'
                       : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
@@ -93,12 +112,13 @@ export function FocusSetupPanel(props: FocusSetupPanelProps) {
                 </button>
               );
             })}
-            <label className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+            <label className={`inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 ${isGroupLocked ? 'opacity-60' : ''}`}>
               <span>自定义</span>
               <input
                 type="number"
                 min={1}
                 max={240}
+                disabled={isGroupLocked}
                 value={pomodoroMin}
                 onChange={(e) => {
                   const val = Math.min(240, Math.max(1, Math.round(Number(e.target.value) || 25)));
@@ -122,8 +142,9 @@ export function FocusSetupPanel(props: FocusSetupPanelProps) {
               <button
                 key={m}
                 type="button"
+                disabled={isGroupLocked}
                 onClick={() => props.onChangeCountdownMin(m)}
-                className={`rounded-xl px-3 py-2 text-xs font-semibold tabular-nums transition ${
+                className={`rounded-xl px-3 py-2 text-xs font-semibold tabular-nums transition disabled:opacity-60 ${
                   countdownMin === m
                     ? 'bg-blue-700 text-white'
                     : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
@@ -132,12 +153,13 @@ export function FocusSetupPanel(props: FocusSetupPanelProps) {
                 {m} 分钟
               </button>
             ))}
-            <label className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+            <label className={`inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 ${isGroupLocked ? 'opacity-60' : ''}`}>
               <span>自定义</span>
               <input
                 type="number"
                 min={1}
                 max={240}
+                disabled={isGroupLocked}
                 value={countdownMin}
                 onChange={(e) => {
                   const val = Math.min(240, Math.max(1, Math.round(Number(e.target.value) || 45)));
@@ -211,8 +233,9 @@ export function FocusSetupPanel(props: FocusSetupPanelProps) {
           </div>
           <button
             type="button"
+            disabled={isGroupLocked}
             onClick={props.onToggleStrict}
-            className={`relative h-6 w-11 shrink-0 rounded-full transition ${
+            className={`relative h-6 w-11 shrink-0 rounded-full transition disabled:opacity-60 ${
               strictMode ? 'bg-blue-700' : 'bg-slate-300 dark:bg-slate-600'
             }`}
             aria-label="切换严格专注模式"
@@ -233,8 +256,9 @@ export function FocusSetupPanel(props: FocusSetupPanelProps) {
                 <button
                   key={sec}
                   type="button"
+                  disabled={isGroupLocked}
                   onClick={() => props.onChangeGraceSec(sec)}
-                  className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                  className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold tabular-nums disabled:opacity-60 ${
                     leaveGraceSec === sec
                       ? 'bg-blue-700 text-white'
                       : 'bg-white text-slate-600 dark:bg-slate-900 dark:text-slate-300'
@@ -272,8 +296,9 @@ export function FocusSetupPanel(props: FocusSetupPanelProps) {
           </div>
           <button
             type="button"
+            disabled={isGroupLocked}
             onClick={props.onToggleForceLock}
-            className={`relative h-6 w-11 shrink-0 rounded-full transition ${
+            className={`relative h-6 w-11 shrink-0 rounded-full transition disabled:opacity-60 ${
               forceLock ? 'bg-violet-600' : 'bg-slate-300 dark:bg-slate-600'
             }`}
             aria-label="切换强制锁手机"

@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ConnectionState, MultiplayerUser, PresenceReportPayload, RoomSnapshot, UnlockRequest } from '../types/multiplayer';
+import type {
+  ConnectionState,
+  MultiplayerUser,
+  PresenceReportPayload,
+  RoomActiveRound,
+  RoomSnapshot,
+  UnlockRequest,
+} from '../types/multiplayer';
 import { playFocusChime, triggerHaptic } from '../utils/feedback';
 import { pushPresence } from '../utils/multiplayerApi';
 import { MultiplayerWsClient } from '../utils/multiplayerClient';
@@ -9,7 +16,6 @@ interface UseMultiplayerConnectionParams {
   enabled: boolean;
   serverUrl: string;
   token: string;
-  activeTab: string;
   user: MultiplayerUser | null;
   soundEnabled: boolean;
   vibrateEnabled: boolean;
@@ -22,7 +28,8 @@ interface UseMultiplayerConnectionParams {
   onUnlockRequest: (req: UnlockRequest) => void;
   onUnlockResolved: (req: UnlockRequest) => void;
   onUnlockSync: (requests: UnlockRequest[]) => void;
-  onMarkRead: () => void;
+  onGroupFocusStarted: (round: RoomActiveRound, snapshot: RoomSnapshot) => void;
+  onGroupFocusStopped: (roundId: string | null, snapshot: RoomSnapshot) => void;
   toast: (message: string, tone?: 'info' | 'success' | 'warning') => void;
 }
 
@@ -32,7 +39,6 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
     enabled,
     serverUrl,
     token,
-    activeTab,
     user,
     soundEnabled,
     vibrateEnabled,
@@ -45,7 +51,8 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
     onUnlockRequest,
     onUnlockResolved,
     onUnlockSync,
-    onMarkRead,
+    onGroupFocusStarted,
+    onGroupFocusStopped,
     toast,
   } = params;
 
@@ -55,7 +62,6 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
   const lastPresenceJsonRef = useRef<string>('');
   const initialConnectHandledRef = useRef(false);
 
-  const activeTabRef = useRef(activeTab);
   const userRef = useRef(user);
   const soundRef = useRef(soundEnabled);
   const vibrateRef = useRef(vibrateEnabled);
@@ -67,10 +73,10 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
   const onUnlockRequestRef = useRef(onUnlockRequest);
   const onUnlockResolvedRef = useRef(onUnlockResolved);
   const onUnlockSyncRef = useRef(onUnlockSync);
-  const markReadRef = useRef(onMarkRead);
+  const onGroupFocusStartedRef = useRef(onGroupFocusStarted);
+  const onGroupFocusStoppedRef = useRef(onGroupFocusStopped);
   const toastRef = useRef(toast);
 
-  activeTabRef.current = activeTab;
   userRef.current = user;
   soundRef.current = soundEnabled;
   vibrateRef.current = vibrateEnabled;
@@ -82,7 +88,8 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
   onUnlockRequestRef.current = onUnlockRequest;
   onUnlockResolvedRef.current = onUnlockResolved;
   onUnlockSyncRef.current = onUnlockSync;
-  markReadRef.current = onMarkRead;
+  onGroupFocusStartedRef.current = onGroupFocusStarted;
+  onGroupFocusStoppedRef.current = onGroupFocusStopped;
   toastRef.current = toast;
 
   const clearPresenceTimer = useCallback(() => {
@@ -154,6 +161,14 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
           onErrorTextRef.current('');
         } else if (msg.type === 'unlock_sync') {
           onUnlockSyncRef.current(Array.isArray(msg.requests) ? msg.requests : []);
+        } else if (msg.type === 'group_focus_started') {
+          onSnapshotRef.current(msg.snapshot);
+          onErrorTextRef.current('');
+          onGroupFocusStartedRef.current(msg.round, msg.snapshot);
+        } else if (msg.type === 'group_focus_stopped') {
+          onSnapshotRef.current(msg.snapshot);
+          onErrorTextRef.current('');
+          onGroupFocusStoppedRef.current(msg.roundId, msg.snapshot);
         } else if (msg.type === 'kicked') {
           onSnapshotRef.current(null);
           onUnlockSyncRef.current([]);
@@ -180,24 +195,6 @@ export function useMultiplayerConnection(params: UseMultiplayerConnectionParams)
             } else if (req.status === 'rejected') {
               toastRef.current(`${req.targetNickname} 暂未同意本次解锁，请继续专注`, 'warning');
             }
-          }
-        } else if (msg.type === 'interaction') {
-          const act = msg.interaction;
-          const myId = userRef.current?.id;
-          if (act.fromUserId === myId) return;
-          const targeted = !act.toUserId || act.toUserId === myId;
-          if (!targeted) return;
-          const iconText = act.kind === 'nudge' ? '催学' : act.kind === 'coffee' ? '热咖啡' : '加油';
-          toastRef.current(
-            `${act.fromNickname} · ${iconText}：${act.message}`,
-            act.kind === 'nudge' ? 'warning' : 'success',
-          );
-          if (act.kind === 'nudge') {
-            playFocusChime(soundRef.current);
-            triggerHaptic(vibrateRef.current, [100, 60, 100]);
-          }
-          if (activeTabRef.current === 'multiplayer') {
-            markReadRef.current();
           }
         }
       },

@@ -1,6 +1,7 @@
 import {
   ApiError,
   DEFAULT_AVATAR_COLORS,
+  DEFAULT_ROOM_FOCUS_CONFIG,
   DEFAULT_WEEKLY_GOAL_MIN,
   INTERACTION_COOLDOWN_MS,
   MAX_ROOM_INTERACTIONS,
@@ -14,6 +15,7 @@ import {
   normalizeColor,
   normalizeMaxMembers,
   normalizeRoomCode,
+  normalizeRoomFocusConfig,
   normalizeWeeklyGoalMin,
   sanitizeText,
 } from '../protocol.mjs';
@@ -31,6 +33,41 @@ function mapUser(row) {
     avatarColor: row.avatar_color,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function mapRoomFocusConfig(roomRow) {
+  return normalizeRoomFocusConfig(
+    {
+      mode: roomRow.focus_mode,
+      durationMin: roomRow.focus_duration_min,
+      strictMode: Boolean(roomRow.focus_strict_mode),
+      forceLock: Boolean(roomRow.focus_force_lock),
+      leaveGraceSec: roomRow.focus_leave_grace_sec,
+      taskTitle: roomRow.focus_task_title,
+    },
+    DEFAULT_ROOM_FOCUS_CONFIG,
+  );
+}
+
+function mapActiveRound(roomRow, now = Date.now()) {
+  if (!roomRow || !roomRow.active_round_id) return null;
+  const endsAt = roomRow.active_round_ends_at ?? null;
+  if (endsAt !== null && endsAt > 0 && endsAt <= now) return null;
+  const cfg = mapRoomFocusConfig(roomRow);
+  const targetDurationSec = cfg.mode === 'stopwatch' ? 0 : cfg.durationMin * 60;
+  return {
+    id: roomRow.active_round_id,
+    mode: cfg.mode,
+    durationMin: cfg.durationMin,
+    targetDurationSec,
+    strictMode: cfg.strictMode,
+    forceLock: cfg.forceLock,
+    leaveGraceSec: cfg.leaveGraceSec,
+    taskTitle: cfg.taskTitle,
+    startedAt: roomRow.active_round_started_at ?? now,
+    endsAt,
+    startedBy: roomRow.active_round_started_by ?? roomRow.owner_id,
   };
 }
 
@@ -121,7 +158,7 @@ export class RoomRepo {
       .map((r) => r.user_id);
   }
 
-  createRoom(ownerId, { name, maxMembers, weeklyGoalMin }) {
+  createRoom(ownerId, { name, maxMembers, weeklyGoalMin, focusConfig }) {
     return runInTransaction(this.db, () => {
       const cleanName = sanitizeText(name, 20);
       if (!cleanName) throw new ApiError(400, '请填写小队名称');
@@ -135,6 +172,7 @@ export class RoomRepo {
       }
       const max = normalizeMaxMembers(maxMembers, 6);
       const weeklyGoal = normalizeWeeklyGoalMin(weeklyGoalMin, DEFAULT_WEEKLY_GOAL_MIN);
+      const cfg = normalizeRoomFocusConfig(focusConfig, DEFAULT_ROOM_FOCUS_CONFIG);
 
       let code = '';
       for (let i = 0; i < 20; i += 1) {
@@ -150,9 +188,28 @@ export class RoomRepo {
       const now = Date.now();
       this.db
         .prepare(
-          'INSERT INTO rooms (code, name, owner_id, max_members, weekly_goal_min, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          `INSERT INTO rooms (
+            code, name, owner_id, max_members, weekly_goal_min,
+            focus_mode, focus_duration_min, focus_strict_mode, focus_force_lock,
+            focus_leave_grace_sec, focus_task_title,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(code, cleanName, ownerId, max, weeklyGoal, now, now);
+        .run(
+          code,
+          cleanName,
+          ownerId,
+          max,
+          weeklyGoal,
+          cfg.mode,
+          cfg.durationMin,
+          cfg.strictMode ? 1 : 0,
+          cfg.forceLock ? 1 : 0,
+          cfg.leaveGraceSec,
+          cfg.taskTitle,
+          now,
+          now,
+        );
       this.db
         .prepare('INSERT INTO room_members (room_code, user_id, role, joined_at) VALUES (?, ?, ?, ?)')
         .run(code, ownerId, 'owner', now);
@@ -189,7 +246,7 @@ export class RoomRepo {
     });
   }
 
-  updateRoomSettings(userId, rawCode, { name, maxMembers, weeklyGoalMin }) {
+  updateRoomSettings(userId, rawCode, { name, maxMembers, weeklyGoalMin, focusConfig }) {
     return runInTransaction(this.db, () => {
       const code = normalizeRoomCode(rawCode);
       const member = this.db
@@ -201,6 +258,7 @@ export class RoomRepo {
       if (!room) throw new ApiError(404, '小队不存在');
       if (room.owner_id !== userId) throw new ApiError(403, '只有队长可以修改小队设置');
 
+      const now = Date.now();
       const nextName = name !== undefined ? sanitizeText(name, 20) : room.name;
       if (!nextName) throw new ApiError(400, '小队名称不能为空');
       const memberCnt =
@@ -212,10 +270,155 @@ export class RoomRepo {
         weeklyGoalMin !== undefined
           ? normalizeWeeklyGoalMin(weeklyGoalMin, room.weekly_goal_min)
           : room.weekly_goal_min;
+
+      let nextCfg = mapRoomFocusConfig(room);
+      if (focusConfig !== undefined) {
+        if (mapActiveRound(room, now) !== null) {
+          throw new ApiError(409, '全队正在同频专注中，请等待本轮结束或先结束本轮后再修改规则');
+        }
+        nextCfg = normalizeRoomFocusConfig(focusConfig, nextCfg);
+      }
+
       this.db
-        .prepare('UPDATE rooms SET name = ?, max_members = ?, weekly_goal_min = ?, updated_at = ? WHERE code = ?')
-        .run(nextName, nextMax, nextWeekly, Date.now(), code);
+        .prepare(
+          `UPDATE rooms SET
+            name = ?, max_members = ?, weekly_goal_min = ?,
+            focus_mode = ?, focus_duration_min = ?, focus_strict_mode = ?,
+            focus_force_lock = ?, focus_leave_grace_sec = ?, focus_task_title = ?,
+            updated_at = ?
+          WHERE code = ?`,
+        )
+        .run(
+          nextName,
+          nextMax,
+          nextWeekly,
+          nextCfg.mode,
+          nextCfg.durationMin,
+          nextCfg.strictMode ? 1 : 0,
+          nextCfg.forceLock ? 1 : 0,
+          nextCfg.leaveGraceSec,
+          nextCfg.taskTitle,
+          now,
+          code,
+        );
       return code;
+    });
+  }
+
+  startGroupFocus(ownerId, rawCode, focusConfigInput) {
+    return runInTransaction(this.db, () => {
+      const code = normalizeRoomCode(rawCode);
+      const member = this.db
+        .prepare('SELECT role FROM room_members WHERE room_code = ? AND user_id = ?')
+        .get(code, ownerId);
+      if (!member) throw new ApiError(403, '你不在该小队中');
+
+      const room = this.db.prepare('SELECT * FROM rooms WHERE code = ?').get(code);
+      if (!room) throw new ApiError(404, '小队不存在');
+      if (room.owner_id !== ownerId) throw new ApiError(403, '只有队长可以发起全队同步专注');
+
+      const now = Date.now();
+      if (mapActiveRound(room, now) !== null) {
+        throw new ApiError(409, '当前已有一轮进行中的全队专注');
+      }
+
+      const currentCfg = mapRoomFocusConfig(room);
+      const nextCfg =
+        focusConfigInput !== undefined
+          ? normalizeRoomFocusConfig(focusConfigInput, currentCfg)
+          : currentCfg;
+      const roundId = generateId('rnd');
+      const targetDurationSec = nextCfg.mode === 'stopwatch' ? 0 : nextCfg.durationMin * 60;
+      const endsAt = targetDurationSec > 0 ? now + targetDurationSec * 1000 : null;
+
+      this.db
+        .prepare(
+          `UPDATE rooms SET
+            focus_mode = ?, focus_duration_min = ?, focus_strict_mode = ?,
+            focus_force_lock = ?, focus_leave_grace_sec = ?, focus_task_title = ?,
+            active_round_id = ?, active_round_started_at = ?, active_round_ends_at = ?, active_round_started_by = ?,
+            updated_at = ?
+          WHERE code = ?`,
+        )
+        .run(
+          nextCfg.mode,
+          nextCfg.durationMin,
+          nextCfg.strictMode ? 1 : 0,
+          nextCfg.forceLock ? 1 : 0,
+          nextCfg.leaveGraceSec,
+          nextCfg.taskTitle,
+          roundId,
+          now,
+          endsAt,
+          ownerId,
+          now,
+          code,
+        );
+
+      const round = {
+        id: roundId,
+        mode: nextCfg.mode,
+        durationMin: nextCfg.durationMin,
+        targetDurationSec,
+        strictMode: nextCfg.strictMode,
+        forceLock: nextCfg.forceLock,
+        leaveGraceSec: nextCfg.leaveGraceSec,
+        taskTitle: nextCfg.taskTitle,
+        startedAt: now,
+        endsAt,
+        startedBy: ownerId,
+      };
+      return { code, round };
+    });
+  }
+
+  stopGroupFocus(ownerId, rawCode) {
+    return runInTransaction(this.db, () => {
+      const code = normalizeRoomCode(rawCode);
+      const member = this.db
+        .prepare('SELECT role FROM room_members WHERE room_code = ? AND user_id = ?')
+        .get(code, ownerId);
+      if (!member) throw new ApiError(403, '你不在该小队中');
+
+      const room = this.db.prepare('SELECT * FROM rooms WHERE code = ?').get(code);
+      if (!room) throw new ApiError(404, '小队不存在');
+      if (room.owner_id !== ownerId) throw new ApiError(403, '只有队长可以结束本轮全队专注');
+
+      const now = Date.now();
+      const activeRound = mapActiveRound(room, now);
+      if (!activeRound) {
+        this.db
+          .prepare(
+            `UPDATE rooms SET
+              active_round_id = NULL, active_round_started_at = NULL,
+              active_round_ends_at = NULL, active_round_started_by = NULL,
+              updated_at = ?
+            WHERE code = ?`,
+          )
+          .run(now, code);
+        return { code, stoppedRoundId: null };
+      }
+
+      const memberIds = this.getRoomMemberIds(code);
+      if (
+        activeRound.forceLock &&
+        (!activeRound.endsAt || activeRound.endsAt > now) &&
+        memberIds.length >= 2 &&
+        memberIds.some((mid) => isUserCurrentlyForceLocked(this.db, mid, now))
+      ) {
+        throw new ApiError(409, '全队强制锁机进行中，不可直接结束本轮；如需提前退出请走双人联锁密码解锁');
+      }
+
+      this.db
+        .prepare(
+          `UPDATE rooms SET
+            active_round_id = NULL, active_round_started_at = NULL,
+            active_round_ends_at = NULL, active_round_started_by = NULL,
+            updated_at = ?
+          WHERE code = ?`,
+        )
+        .run(now, code);
+      return { code, stoppedRoundId: activeRound.id };
     });
   }
 
@@ -648,6 +851,8 @@ export class RoomRepo {
         ownerId: room.owner_id,
         maxMembers: room.max_members,
         weeklyGoalMin: room.weekly_goal_min,
+        focusConfig: mapRoomFocusConfig(room),
+        activeRound: mapActiveRound(room, now),
         createdAt: room.created_at,
         updatedAt: room.updated_at,
       },

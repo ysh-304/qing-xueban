@@ -575,4 +575,153 @@ describe('轻学伴多人共学服务端端到端测试', () => {
       await guarded.close();
     }
   });
+
+  it('全组统一专注模式支持规则规范化、队长同频开停广播、非队长 403 与强锁防绕过 409', async () => {
+    const owner = (await reqJson('/api/auth/register', { method: 'POST', body: { nickname: '同步队长' } })).data;
+    const member = (await reqJson('/api/auth/register', { method: 'POST', body: { nickname: '同步队员' } })).data;
+
+    // 建房时带入初始 focusConfig（stopwatch 自动禁止 forceLock，forceLock=true 时自动开 strictMode）
+    const created = await reqJson('/api/rooms', {
+      method: 'POST',
+      token: owner.token,
+      body: {
+        name: '同频自习组',
+        maxMembers: 4,
+        focusConfig: {
+          mode: 'stopwatch',
+          durationMin: 90,
+          strictMode: false,
+          forceLock: true,
+          leaveGraceSec: 12,
+          taskTitle: '  早读冲刺  ',
+        },
+      },
+    });
+    assert.equal(created.status, 201);
+    const code = created.data.snapshot.room.code;
+    assert.deepEqual(created.data.snapshot.room.focusConfig, {
+      mode: 'stopwatch',
+      durationMin: 0,
+      strictMode: false,
+      forceLock: false,
+      leaveGraceSec: 12,
+      taskTitle: '早读冲刺',
+    });
+    assert.equal(created.data.snapshot.room.activeRound, null);
+
+    await reqJson('/api/rooms/join', { method: 'POST', token: member.token, body: { code } });
+
+    const wsOwner = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(owner.token)}`);
+    const wsMember = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(member.token)}`);
+    await Promise.all([
+      new Promise((r) => wsOwner.once('open', r)),
+      new Promise((r) => wsMember.once('open', r)),
+    ]);
+
+    // 队长更新规则为 30 分钟倒计时 + 严格专注
+    const updatedCfg = await reqJson(`/api/rooms/${code}`, {
+      method: 'PATCH',
+      token: owner.token,
+      body: {
+        focusConfig: {
+          mode: 'countdown',
+          durationMin: 30,
+          strictMode: true,
+          forceLock: false,
+          leaveGraceSec: 10,
+          taskTitle: '高数真题',
+        },
+      },
+    });
+    assert.equal(updatedCfg.status, 200);
+    assert.equal(updatedCfg.data.snapshot.room.focusConfig.mode, 'countdown');
+    assert.equal(updatedCfg.data.snapshot.room.focusConfig.durationMin, 30);
+
+    // 非队长无权发起全队专注
+    const memberStart = await reqJson(`/api/rooms/${code}/focus/start`, {
+      method: 'POST',
+      token: member.token,
+      body: {},
+    });
+    assert.equal(memberStart.status, 403);
+
+    // 队长发起后全员 WS 实时收到 group_focus_started
+    const memberStartedPromise = waitForMessage(wsMember, (m) => m.type === 'group_focus_started');
+    const startRes = await reqJson(`/api/rooms/${code}/focus/start`, {
+      method: 'POST',
+      token: owner.token,
+      body: {},
+    });
+    assert.equal(startRes.status, 200);
+    const roundId = startRes.data.round.id;
+    assert.ok(roundId.startsWith('rnd_'));
+    const wsStartMsg = await memberStartedPromise;
+    assert.equal(wsStartMsg.round.id, roundId);
+    assert.equal(wsStartMsg.round.targetDurationSec, 1800);
+
+    // 进行中重复开卷与修改规则均应拦截 409
+    assert.equal(
+      (await reqJson(`/api/rooms/${code}/focus/start`, { method: 'POST', token: owner.token, body: {} })).status,
+      409,
+    );
+    assert.equal(
+      (
+        await reqJson(`/api/rooms/${code}`, {
+          method: 'PATCH',
+          token: owner.token,
+          body: { focusConfig: { mode: 'pomodoro', durationMin: 25 } },
+        })
+      ).status,
+      409,
+    );
+
+    // 非强锁轮次队长可结束并广播 group_focus_stopped
+    const memberStoppedPromise = waitForMessage(wsMember, (m) => m.type === 'group_focus_stopped');
+    const stopRes = await reqJson(`/api/rooms/${code}/focus/stop`, {
+      method: 'POST',
+      token: owner.token,
+    });
+    assert.equal(stopRes.status, 200);
+    assert.equal(stopRes.data.stoppedRoundId, roundId);
+    const wsStopMsg = await memberStoppedPromise;
+    assert.equal(wsStopMsg.roundId, roundId);
+    assert.equal(wsStopMsg.snapshot.room.activeRound, null);
+
+    // 开启强锁轮次且队员处于强锁专注时，队长直接 stop 应被 409 拦截
+    const lockStart = await reqJson(`/api/rooms/${code}/focus/start`, {
+      method: 'POST',
+      token: owner.token,
+      body: { focusConfig: { mode: 'pomodoro', durationMin: 25, forceLock: true, leaveGraceSec: 15 } },
+    });
+    assert.equal(lockStart.status, 200);
+    assert.equal(lockStart.data.round.strictMode, true);
+    assert.equal(lockStart.data.round.forceLock, true);
+
+    await reqJson('/api/presence', {
+      method: 'POST',
+      token: member.token,
+      body: { status: 'focusing', taskTitle: '锁机同频', forceLock: true, forceLockEnabled: true },
+    });
+    const blockedStop = await reqJson(`/api/rooms/${code}/focus/stop`, {
+      method: 'POST',
+      token: owner.token,
+    });
+    assert.equal(blockedStop.status, 409);
+
+    // 队员解除锁机后队长可结束
+    await reqJson('/api/presence', {
+      method: 'POST',
+      token: member.token,
+      body: { status: 'idle', forceLock: false },
+    });
+    assert.equal(
+      (await reqJson(`/api/rooms/${code}/focus/stop`, { method: 'POST', token: owner.token })).status,
+      200,
+    );
+
+    await Promise.all([wsOwner, wsMember].map((ws) => {
+      ws.close();
+      return new Promise((r) => ws.once('close', r));
+    }));
+  });
 });

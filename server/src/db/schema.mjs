@@ -24,6 +24,16 @@ export function initSchema(db) {
       owner_id TEXT NOT NULL,
       max_members INTEGER NOT NULL DEFAULT 6,
       weekly_goal_min INTEGER NOT NULL DEFAULT ${DEFAULT_WEEKLY_GOAL_MIN},
+      focus_mode TEXT NOT NULL DEFAULT 'pomodoro',
+      focus_duration_min INTEGER NOT NULL DEFAULT 25,
+      focus_strict_mode INTEGER NOT NULL DEFAULT 1,
+      focus_force_lock INTEGER NOT NULL DEFAULT 0,
+      focus_leave_grace_sec INTEGER NOT NULL DEFAULT 20,
+      focus_task_title TEXT NOT NULL DEFAULT '',
+      active_round_id TEXT,
+      active_round_started_at INTEGER,
+      active_round_ends_at INTEGER,
+      active_round_started_by TEXT,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
@@ -125,6 +135,23 @@ export function initSchema(db) {
   }
   if (!cols.has('force_lock_enabled')) {
     db.exec('ALTER TABLE member_presence ADD COLUMN force_lock_enabled INTEGER NOT NULL DEFAULT 0;');
+  }
+
+  const roomCols = new Set(db.prepare('PRAGMA table_info(rooms)').all().map((c) => c.name));
+  const roomMigrations = [
+    ['focus_mode', "ALTER TABLE rooms ADD COLUMN focus_mode TEXT NOT NULL DEFAULT 'pomodoro';"],
+    ['focus_duration_min', 'ALTER TABLE rooms ADD COLUMN focus_duration_min INTEGER NOT NULL DEFAULT 25;'],
+    ['focus_strict_mode', 'ALTER TABLE rooms ADD COLUMN focus_strict_mode INTEGER NOT NULL DEFAULT 1;'],
+    ['focus_force_lock', 'ALTER TABLE rooms ADD COLUMN focus_force_lock INTEGER NOT NULL DEFAULT 0;'],
+    ['focus_leave_grace_sec', 'ALTER TABLE rooms ADD COLUMN focus_leave_grace_sec INTEGER NOT NULL DEFAULT 20;'],
+    ['focus_task_title', "ALTER TABLE rooms ADD COLUMN focus_task_title TEXT NOT NULL DEFAULT '';"],
+    ['active_round_id', 'ALTER TABLE rooms ADD COLUMN active_round_id TEXT;'],
+    ['active_round_started_at', 'ALTER TABLE rooms ADD COLUMN active_round_started_at INTEGER;'],
+    ['active_round_ends_at', 'ALTER TABLE rooms ADD COLUMN active_round_ends_at INTEGER;'],
+    ['active_round_started_by', 'ALTER TABLE rooms ADD COLUMN active_round_started_by TEXT;'],
+  ];
+  for (const [col, sql] of roomMigrations) {
+    if (!roomCols.has(col)) db.exec(sql);
   }
 }
 

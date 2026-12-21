@@ -24,6 +24,15 @@ export const INTERACTION_COOLDOWN_MS = {
 export const VALID_INTERACTION_KINDS = new Set(['nudge', 'cheer', 'coffee']);
 export const VALID_PRESENCE_STATUSES = new Set(['idle', 'focusing', 'paused', 'break']);
 export const VALID_UNLOCK_ACTIONS = new Set(['pause', 'finish', 'abandon']);
+export const VALID_ROOM_FOCUS_MODES = new Set(['pomodoro', 'countdown', 'stopwatch', 'micro5']);
+export const DEFAULT_ROOM_FOCUS_CONFIG = {
+  mode: 'pomodoro',
+  durationMin: 25,
+  strictMode: true,
+  forceLock: false,
+  leaveGraceSec: 20,
+  taskTitle: '',
+};
 export const DEFAULT_AVATAR_COLORS = [
   '#2563EB',
   '#0891B2',
@@ -124,6 +133,51 @@ export function clampInt(value, min, max, fallback = min) {
   const num = Number(value);
   if (!Number.isFinite(num)) return fallback;
   return Math.min(max, Math.max(min, Math.round(num)));
+}
+
+/** 校验并规范化小队统一专注模式配置 */
+export function normalizeRoomFocusConfig(input, fallback = DEFAULT_ROOM_FOCUS_CONFIG) {
+  const base = fallback || DEFAULT_ROOM_FOCUS_CONFIG;
+  const src = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const mode = VALID_ROOM_FOCUS_MODES.has(src.mode)
+    ? src.mode
+    : VALID_ROOM_FOCUS_MODES.has(base.mode)
+      ? base.mode
+      : 'pomodoro';
+  let durationMin;
+  if (mode === 'micro5') {
+    durationMin = 5;
+  } else if (mode === 'stopwatch') {
+    durationMin = 0;
+  } else {
+    const baseMin = base.durationMin && base.durationMin > 0 ? base.durationMin : 25;
+    durationMin = clampInt(src.durationMin, 1, 240, baseMin);
+  }
+  const forceLock =
+    mode === 'stopwatch'
+      ? false
+      : Boolean(src.forceLock !== undefined ? src.forceLock : base.forceLock);
+  const strictMode = forceLock
+    ? true
+    : Boolean(src.strictMode !== undefined ? src.strictMode : base.strictMode);
+  const leaveGraceSec = clampInt(
+    src.leaveGraceSec,
+    5,
+    60,
+    base.leaveGraceSec && base.leaveGraceSec >= 5 ? base.leaveGraceSec : 20,
+  );
+  const taskTitle =
+    src.taskTitle !== undefined
+      ? sanitizeText(src.taskTitle, 40, '')
+      : sanitizeText(base.taskTitle, 40, '');
+  return {
+    mode,
+    durationMin,
+    strictMode,
+    forceLock,
+    leaveGraceSec,
+    taskTitle,
+  };
 }
 
 /** 校验并规范化小队共享模板数据 */

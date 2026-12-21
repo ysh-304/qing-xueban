@@ -36,6 +36,9 @@ interface StartFocusOptions {
   strictMode?: boolean;
   forceLock?: boolean;
   coopLockRequired?: boolean;
+  leaveGraceSec?: number;
+  groupRoundId?: string;
+  navigateToFocus?: boolean;
   sourceMicroStep?: string;
 }
 
@@ -398,6 +401,10 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       const sessionId = generateId('ses');
       const taskTitle = opts.taskTitle.trim() || '自由专注';
 
+      const effectiveLeaveGraceSec =
+        opts.leaveGraceSec !== undefined
+          ? Math.min(60, Math.max(5, Math.round(opts.leaveGraceSec)))
+          : settings.leaveGraceSec;
       const next: ActiveFocusState = {
         sessionId,
         phase: 'focus',
@@ -414,11 +421,12 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         strictMode: strictEnabled,
         forceLock: canForceLock,
         coopLockRequired: Boolean(canForceLock && opts.coopLockRequired),
+        groupRoundId: opts.groupRoundId,
         activeLockPin: canForceLock ? activeLockPin : undefined,
         activeLockPinMode: canForceLock ? pinMode : undefined,
         lockMotto: effectiveLockMotto,
         allowedApps: effectiveAllowedApps,
-        leaveGraceSec: settings.leaveGraceSec,
+        leaveGraceSec: effectiveLeaveGraceSec,
         distractionCount: 0,
         distractionTotalMs: 0,
         lastLeftAppAt: null,
@@ -428,7 +436,9 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       };
       setNowMs(now);
       setActive(next);
-      setActiveTab('focus');
+      if (opts.navigateToFocus !== false) {
+        setActiveTab('focus');
+      }
       if (strictEnabled || canForceLock || opts.targetDurationSec > 0) {
         syncStartNativeGuard(
           next,

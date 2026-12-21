@@ -57,6 +57,14 @@ export class MultiplayerDb {
     return this.roomRepo.updateRoomSettings(userId, rawCode, patch);
   }
 
+  startGroupFocus(ownerId, rawCode, focusConfig) {
+    return this.roomRepo.startGroupFocus(ownerId, rawCode, focusConfig);
+  }
+
+  stopGroupFocus(ownerId, rawCode) {
+    return this.roomRepo.stopGroupFocus(ownerId, rawCode);
+  }
+
   leaveRoom(userId, rawCode) {
     return this.roomRepo.leaveRoom(userId, rawCode);
   }

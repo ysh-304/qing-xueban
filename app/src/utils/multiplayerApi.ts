@@ -3,6 +3,9 @@ import type {
   InteractionKind,
   MultiplayerUser,
   PresenceReportPayload,
+  RoomActiveRound,
+  RoomFocusConfig,
+  RoomFocusMode,
   RoomInteraction,
   RoomSharedTemplate,
   RoomSnapshot,
@@ -19,6 +22,78 @@ export function shouldEnforceCoopLock(params: {
   phase: 'focus' | 'break';
 }): boolean {
   return Boolean(params.enabled && params.memberCount >= 2 && params.forceLock && params.phase === 'focus');
+}
+
+/** 计算全队同频专注轮次的校准计时（支持服务端时钟偏移） */
+export function computeGroupRoundTiming(
+  round: RoomActiveRound,
+  nowMs: number,
+  serverOffsetMs = 0,
+): {
+  isExpired: boolean;
+  elapsedSec: number;
+  remainingSec: number;
+  targetDurationSec: number;
+} {
+  const serverNow = nowMs + serverOffsetMs;
+  const elapsedMs = Math.max(0, serverNow - round.startedAt);
+  if (round.targetDurationSec <= 0 || !round.endsAt) {
+    return {
+      isExpired: false,
+      elapsedSec: Math.floor(elapsedMs / 1000),
+      remainingSec: 0,
+      targetDurationSec: 0,
+    };
+  }
+  const targetMs = round.targetDurationSec * 1000;
+  const remainingMs = Math.max(0, round.endsAt - serverNow);
+  return {
+    isExpired: remainingMs <= 0,
+    elapsedSec: Math.floor(Math.min(elapsedMs, targetMs) / 1000),
+    remainingSec: Math.ceil(remainingMs / 1000),
+    targetDurationSec: round.targetDurationSec,
+  };
+}
+
+/** 解析当前生效的专注规则：身处小队时强制锁定全组统一规则，不可私自降级 */
+export function resolveEffectiveFocusRule(
+  personal: {
+    mode: RoomFocusMode;
+    durationMin: number;
+    strictMode: boolean;
+    forceLock: boolean;
+    leaveGraceSec: number;
+  },
+  roomConfig: RoomFocusConfig | null | undefined,
+): {
+  mode: RoomFocusMode;
+  durationMin: number;
+  targetDurationSec: number;
+  strictMode: boolean;
+  forceLock: boolean;
+  leaveGraceSec: number;
+  lockedByGroup: boolean;
+} {
+  const src = roomConfig ?? personal;
+  const mode = src.mode;
+  const durationMin =
+    mode === 'micro5'
+      ? 5
+      : mode === 'stopwatch'
+        ? 0
+        : Math.min(240, Math.max(1, Math.round(src.durationMin || 25)));
+  const forceLock = mode === 'stopwatch' ? false : Boolean(src.forceLock);
+  const strictMode = forceLock ? true : Boolean(src.strictMode);
+  const leaveGraceSec = Math.min(60, Math.max(5, Math.round(src.leaveGraceSec || 20)));
+  return {
+    mode,
+    durationMin,
+    targetDurationSec: mode === 'stopwatch' ? 0 : durationMin * 60,
+    strictMode,
+    forceLock,
+    leaveGraceSec,
+    lockedByGroup: Boolean(roomConfig),
+  };
 }
 
 const REQUEST_TIMEOUT_MS = 8000;
@@ -226,7 +301,12 @@ export function fetchMe(serverUrl: string, token: string) {
 export function createRoom(
   serverUrl: string,
   token: string,
-  payload: { name: string; maxMembers: number; weeklyGoalMin: number },
+  payload: {
+    name: string;
+    maxMembers: number;
+    weeklyGoalMin?: number;
+    focusConfig?: Partial<RoomFocusConfig>;
+  },
 ) {
   return requestJson<{ snapshot: RoomSnapshot }>(serverUrl, '/api/rooms', {
     method: 'POST',
@@ -247,12 +327,38 @@ export function updateRoom(
   serverUrl: string,
   token: string,
   roomCode: string,
-  patch: { name?: string; maxMembers?: number; weeklyGoalMin?: number },
+  patch: {
+    name?: string;
+    maxMembers?: number;
+    weeklyGoalMin?: number;
+    focusConfig?: Partial<RoomFocusConfig>;
+  },
 ) {
   return requestJson<{ snapshot: RoomSnapshot }>(
     serverUrl,
     `/api/rooms/${encodeURIComponent(roomCode)}`,
     { method: 'PATCH', token, body: patch },
+  );
+}
+
+export function startRoomGroupFocus(
+  serverUrl: string,
+  token: string,
+  roomCode: string,
+  focusConfig?: Partial<RoomFocusConfig>,
+) {
+  return requestJson<{ round: RoomActiveRound; snapshot: RoomSnapshot }>(
+    serverUrl,
+    `/api/rooms/${encodeURIComponent(roomCode)}/focus/start`,
+    { method: 'POST', token, body: focusConfig ? { focusConfig } : {} },
+  );
+}
+
+export function stopRoomGroupFocus(serverUrl: string, token: string, roomCode: string) {
+  return requestJson<{ ok: boolean; stoppedRoundId: string | null; snapshot: RoomSnapshot }>(
+    serverUrl,
+    `/api/rooms/${encodeURIComponent(roomCode)}/focus/stop`,
+    { method: 'POST', token },
   );
 }
 

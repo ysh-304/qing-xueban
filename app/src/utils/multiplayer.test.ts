@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { createDefaultSettings } from '../db/defaults';
 import type { DailySummary, FocusSession, StudyTask } from '../types/models';
 import {
+  computeGroupRoundTiming,
   computeLocalStudyStats,
   getIsoWeekKey,
   getWeekDateKeys,
   normalizeServerUrl,
+  resolveEffectiveFocusRule,
   resolveInitialServerUrl,
   shouldEnforceCoopLock,
   toWebSocketUrl,
@@ -235,5 +237,77 @@ describe('多人共学模式单人默认隔离与工具函数', () => {
     expect(merged.multiplayerServerUrl).toBe('https://mp.example.com');
     expect(merged.multiplayerRoomCode).toBe('ABC234');
     expect(merged.multiplayerEnabled).toBe(true);
+  });
+
+  it('computeGroupRoundTiming 精确校准服务端时钟偏移并识别过期与心流模式', () => {
+    const round = {
+      id: 'rnd_1',
+      mode: 'pomodoro' as const,
+      durationMin: 25,
+      targetDurationSec: 1500,
+      strictMode: true,
+      forceLock: false,
+      leaveGraceSec: 20,
+      taskTitle: '测试',
+      startedAt: 100_000,
+      endsAt: 100_000 + 1500_000,
+      startedBy: 'u1',
+    };
+    // 本机慢服务端 10 秒：localNow=150_000 对应 serverNow=160_000（已过 60 秒，剩 1440 秒）
+    const t1 = computeGroupRoundTiming(round, 150_000, 10_000);
+    expect(t1.isExpired).toBe(false);
+    expect(t1.elapsedSec).toBe(60);
+    expect(t1.remainingSec).toBe(1440);
+
+    const tExpired = computeGroupRoundTiming(round, 2_000_000, 0);
+    expect(tExpired.isExpired).toBe(true);
+    expect(tExpired.remainingSec).toBe(0);
+
+    const flow = { ...round, mode: 'stopwatch' as const, durationMin: 0, targetDurationSec: 0, endsAt: null };
+    const tFlow = computeGroupRoundTiming(flow, 165_000, 0);
+    expect(tFlow.isExpired).toBe(false);
+    expect(tFlow.elapsedSec).toBe(65);
+    expect(tFlow.remainingSec).toBe(0);
+  });
+
+  it('resolveEffectiveFocusRule 在组内强制锁定全组规则且不可降级，单人保持个人配置', () => {
+    const personal = {
+      mode: 'pomodoro' as const,
+      durationMin: 25,
+      strictMode: false,
+      forceLock: false,
+      leaveGraceSec: 30,
+    };
+    const solo = resolveEffectiveFocusRule(personal, null);
+    expect(solo.lockedByGroup).toBe(false);
+    expect(solo.durationMin).toBe(25);
+    expect(solo.strictMode).toBe(false);
+    expect(solo.leaveGraceSec).toBe(30);
+
+    const grouped = resolveEffectiveFocusRule(personal, {
+      mode: 'countdown',
+      durationMin: 45,
+      strictMode: false,
+      forceLock: true,
+      leaveGraceSec: 10,
+      taskTitle: '全队冲刺',
+    });
+    expect(grouped.lockedByGroup).toBe(true);
+    expect(grouped.mode).toBe('countdown');
+    expect(grouped.targetDurationSec).toBe(2700);
+    expect(grouped.forceLock).toBe(true);
+    expect(grouped.strictMode).toBe(true);
+    expect(grouped.leaveGraceSec).toBe(10);
+
+    const groupedFlow = resolveEffectiveFocusRule(personal, {
+      mode: 'stopwatch',
+      durationMin: 60,
+      strictMode: true,
+      forceLock: true,
+      leaveGraceSec: 5,
+      taskTitle: '',
+    });
+    expect(groupedFlow.forceLock).toBe(false);
+    expect(groupedFlow.targetDurationSec).toBe(0);
   });
 });

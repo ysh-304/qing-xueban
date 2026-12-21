@@ -199,6 +199,7 @@ export interface ActiveFocusState {
   strictMode: boolean;
   forceLock?: boolean;
   coopLockRequired?: boolean;
+  groupRoundId?: string;
   activeLockPin?: string;
   activeLockPinMode?: 'custom' | 'random';
   lockMotto?: string;

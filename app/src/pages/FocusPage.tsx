@@ -13,7 +13,9 @@ import { PinLockModal } from '../components/PinLockModal';
 import { LockMottoModal } from '../components/LockMottoModal';
 import { AllowedAppsModal } from '../components/AllowedAppsModal';
 import { computeFocusTiming } from '../utils/dateAndStats';
+import { resolveEffectiveFocusRule } from '../utils/multiplayerApi';
 import type { FocusMode } from '../types/models';
+import type { RoomFocusMode } from '../types/multiplayer';
 
 const MODE_TABS: Array<{ key: FocusMode; label: string }> = [
   { key: 'pomodoro', label: '番茄钟' },
@@ -23,7 +25,7 @@ const MODE_TABS: Array<{ key: FocusMode; label: string }> = [
 ];
 
 export function FocusPage() {
-  const { todayKey, subjectMap, tasks, settings, updateSettings, toast } = useAppData();
+  const { todayKey, subjectMap, tasks, settings, updateSettings, setActiveTab, toast } = useAppData();
   const {
     active,
     startFocus,
@@ -108,14 +110,27 @@ export function FocusPage() {
   );
 
   const activeTiming = active ? computeFocusTiming(active, nowMs) : null;
-  const previewTargetSec =
-    selectedMode === 'pomodoro'
-      ? pomodoroMin * 60
-      : selectedMode === 'countdown'
-        ? countdownMin * 60
-        : selectedMode === 'micro5'
-          ? 300
-          : 0;
+  const personalMode: RoomFocusMode =
+    selectedMode === 'manual' ? 'pomodoro' : selectedMode;
+  const effectiveRule = resolveEffectiveFocusRule(
+    {
+      mode: personalMode,
+      durationMin:
+        personalMode === 'pomodoro'
+          ? pomodoroMin
+          : personalMode === 'countdown'
+            ? countdownMin
+            : personalMode === 'micro5'
+              ? 5
+              : 0,
+      strictMode: guard.strictMode,
+      forceLock: guard.forceLock,
+      leaveGraceSec: settings.leaveGraceSec,
+    },
+    mp.roomFocusConfig,
+  );
+  const shownMode: FocusMode = effectiveRule.mode;
+  const previewTargetSec = effectiveRule.targetDurationSec;
 
   const displaySec =
     active && activeTiming
@@ -129,25 +144,26 @@ export function FocusPage() {
   const previewSubtitle =
     todayTasks.find((t) => t.id === selectedTaskId)?.title ||
     customTitle.trim() ||
-    (selectedMode === 'stopwatch' ? '心流正计时不打断' : '准备就绪，随时开卷');
+    (shownMode === 'stopwatch' ? '心流正计时不打断' : '准备就绪，随时开卷');
 
   const handleStart = () => {
     const linked = todayTasks.find((t) => t.id === selectedTaskId);
-    const canApplyForceLock = guard.forceLock && selectedMode !== 'stopwatch';
+    const canApplyForceLock = effectiveRule.forceLock && effectiveRule.mode !== 'stopwatch';
     if (canApplyForceLock && (settings.focusLockPinMode ?? 'custom') === 'custom' && !settings.focusLockPin) {
       toast('请先设置 4~6 位纯数字解锁密码', 'warning');
       setPinSetupOpen(true);
       return;
     }
     startFocus({
-      mode: selectedMode,
+      mode: effectiveRule.mode,
       targetDurationSec: previewTargetSec,
       taskId: linked?.id,
-      taskTitle: linked?.title || customTitle.trim() || (selectedMode === 'micro5' ? '5 分钟微起步' : '自由专注'),
+      taskTitle: linked?.title || customTitle.trim() || (effectiveRule.mode === 'micro5' ? '5 分钟微起步' : '自由专注'),
       subjectId: linked?.subjectId || selectedSubjectId || 'other',
-      strictMode: guard.strictMode || canApplyForceLock,
+      strictMode: effectiveRule.strictMode || canApplyForceLock,
       forceLock: canApplyForceLock,
       coopLockRequired: Boolean(canApplyForceLock && mp.coopLockAvailable),
+      leaveGraceSec: effectiveRule.leaveGraceSec,
     });
   };
 
@@ -159,9 +175,10 @@ export function FocusPage() {
             <button
               key={m.key}
               type="button"
+              disabled={effectiveRule.lockedByGroup && m.key !== shownMode}
               onClick={() => setSelectedMode(m.key)}
-              className={`rounded-xl py-2 text-xs font-semibold transition ${
-                selectedMode === m.key
+              className={`rounded-xl py-2 text-xs font-semibold transition disabled:opacity-40 ${
+                shownMode === m.key
                   ? 'bg-white text-blue-800 shadow-sm dark:bg-slate-900 dark:text-sky-300'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
               }`}
@@ -174,7 +191,7 @@ export function FocusPage() {
 
       <FocusTimerCard
         active={active}
-        selectedMode={selectedMode}
+        selectedMode={shownMode}
         boundSubject={boundSubject}
         displaySec={displaySec}
         progress={progress}
@@ -186,22 +203,30 @@ export function FocusPage() {
 
       {!active && (
         <FocusSetupPanel
-          selectedMode={selectedMode}
-          pomodoroMin={pomodoroMin}
+          selectedMode={shownMode}
+          pomodoroMin={effectiveRule.lockedByGroup && shownMode === 'pomodoro' ? effectiveRule.durationMin : pomodoroMin}
           pomodoroShortBreakMin={settings.pomodoroShortBreakMin}
           pomodoroLongBreakMin={settings.pomodoroLongBreakMin}
-          countdownMin={countdownMin}
+          countdownMin={effectiveRule.lockedByGroup && shownMode === 'countdown' ? effectiveRule.durationMin : countdownMin}
           todayTasks={todayTasks}
           subjectMap={subjectMap}
           selectedTaskId={selectedTaskId}
           selectedSubjectId={selectedSubjectId}
           customTitle={customTitle}
-          leaveGraceSec={settings.leaveGraceSec}
-          strictMode={guard.strictMode}
-          forceLock={guard.forceLock}
+          leaveGraceSec={effectiveRule.leaveGraceSec}
+          strictMode={effectiveRule.strictMode}
+          forceLock={effectiveRule.forceLock}
           lockMotto={guard.lockMotto}
           allowedApps={guard.allowedApps}
           perms={guard.perms}
+          lockedByGroup={
+            effectiveRule.lockedByGroup && mp.snapshot
+              ? {
+                  teamName: mp.snapshot.room.name,
+                  onGoMultiplayer: () => setActiveTab('multiplayer'),
+                }
+              : undefined
+          }
           onChangePomodoroMin={setPomodoroMin}
           onChangeCountdownMin={(min) => {
             setCountdownMin(min);

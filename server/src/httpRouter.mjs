@@ -186,6 +186,7 @@ export function createHttpHandler(db, hub, options = {}) {
           name: body.name,
           maxMembers: body.maxMembers,
           weeklyGoalMin: body.weeklyGoalMin,
+          focusConfig: body.focusConfig,
         });
         const snapshot = db.getRoomSnapshot(code, hub.getOnlineUserIds());
         hub.broadcastToRoom(code, { type: 'room_snapshot', snapshot });
@@ -225,10 +226,39 @@ export function createHttpHandler(db, hub, options = {}) {
           name: body.name,
           maxMembers: body.maxMembers,
           weeklyGoalMin: body.weeklyGoalMin,
+          focusConfig: body.focusConfig,
         });
         const snapshot = db.getRoomSnapshot(code, hub.getOnlineUserIds());
         hub.broadcastToRoom(code, { type: 'room_snapshot', snapshot });
         sendJson(res, 200, { snapshot });
+        return;
+      }
+
+      const focusStartMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/focus\/start$/);
+      if (focusStartMatch && method === 'POST') {
+        const user = requireUser(req, db);
+        const body = await readJsonBody(req);
+        const { code, round } = db.startGroupFocus(
+          user.id,
+          decodePathParam(focusStartMatch[1]),
+          body.focusConfig,
+        );
+        const snapshot = db.getRoomSnapshot(code, hub.getOnlineUserIds());
+        hub.broadcastToRoom(code, { type: 'group_focus_started', round, snapshot });
+        sendJson(res, 200, { round, snapshot });
+        return;
+      }
+
+      const focusStopMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/focus\/stop$/);
+      if (focusStopMatch && method === 'POST') {
+        const user = requireUser(req, db);
+        const { code, stoppedRoundId } = db.stopGroupFocus(
+          user.id,
+          decodePathParam(focusStopMatch[1]),
+        );
+        const snapshot = db.getRoomSnapshot(code, hub.getOnlineUserIds());
+        hub.broadcastToRoom(code, { type: 'group_focus_stopped', roundId: stoppedRoundId, snapshot });
+        sendJson(res, 200, { ok: true, stoppedRoundId, snapshot });
         return;
       }
 

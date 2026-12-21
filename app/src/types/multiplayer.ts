@@ -10,6 +10,25 @@ export type UnlockRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancell
 
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
 
+export type RoomFocusMode = 'pomodoro' | 'countdown' | 'stopwatch' | 'micro5';
+
+export interface RoomFocusConfig {
+  mode: RoomFocusMode;
+  durationMin: number;
+  strictMode: boolean;
+  forceLock: boolean;
+  leaveGraceSec: number;
+  taskTitle: string;
+}
+
+export interface RoomActiveRound extends RoomFocusConfig {
+  id: string;
+  targetDurationSec: number;
+  startedAt: number;
+  endsAt: number | null;
+  startedBy: string;
+}
+
 export interface MultiplayerUser {
   id: string;
   nickname: string;
@@ -44,6 +63,8 @@ export interface RoomInfo {
   ownerId: string;
   maxMembers: number;
   weeklyGoalMin: number;
+  focusConfig?: RoomFocusConfig;
+  activeRound?: RoomActiveRound | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -139,4 +160,6 @@ export type WsServerMessage =
   | { type: 'unlock_request'; request: UnlockRequest }
   | { type: 'unlock_resolved'; request: UnlockRequest }
   | { type: 'unlock_sync'; requests: UnlockRequest[] }
+  | { type: 'group_focus_started'; round: RoomActiveRound; snapshot: RoomSnapshot }
+  | { type: 'group_focus_stopped'; roundId: string | null; snapshot: RoomSnapshot }
   | { type: 'kicked'; roomCode: string };

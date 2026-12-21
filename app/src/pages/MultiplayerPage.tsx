@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Copy,
   Edit3,
@@ -6,35 +6,96 @@ import {
   RefreshCw,
   Server,
   Settings2,
-  Trophy,
   Users,
   Wifi,
   WifiOff,
 } from 'lucide-react';
 import { useAppData } from '../context/AppDataContext';
+import { useFocus } from '../context/FocusContext';
 import { useMultiplayer } from '../context/MultiplayerContext';
+import { useFocusGuardControls } from '../hooks/useFocusGuardControls';
 import { ServerSetupCard } from '../components/multiplayer/ServerSetupCard';
 import { RoomLobbyView } from '../components/multiplayer/RoomLobbyView';
+import { GroupFocusPanel } from '../components/multiplayer/GroupFocusPanel';
 import { MemberStatusWall } from '../components/multiplayer/MemberStatusWall';
-import { RoomLeaderboardTab } from '../components/multiplayer/RoomLeaderboardTab';
-import { RoomTemplatesTab } from '../components/multiplayer/RoomTemplatesTab';
+import { PinLockModal } from '../components/PinLockModal';
+import { CoopUnlockModal } from '../components/focus/CoopUnlockModal';
+import { AllowedAppsModal } from '../components/AllowedAppsModal';
 import { ModalShell } from '../components/ModalShell';
 import { DEFAULT_MP_SERVER_URL, resolveInitialServerUrl } from '../utils/multiplayerApi';
-
-type RoomTabKey = 'wall' | 'board' | 'templates';
+import type { RoomFocusConfig } from '../types/multiplayer';
 
 export function MultiplayerPage() {
-  const { templates, settings, saveTemplate, toast } = useAppData();
+  const { settings, toast } = useAppData();
+  const { active, togglePause, finishNow, openAbandonModal } = useFocus();
   const mp = useMultiplayer();
+  const guard = useFocusGuardControls();
 
-  const [roomTab, setRoomTab] = useState<RoomTabKey>('wall');
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [editNickname, setEditNickname] = useState('');
   const [teamModalOpen, setTeamModalOpen] = useState(false);
   const [editTeamName, setEditTeamName] = useState('');
   const [editTeamMax, setEditTeamMax] = useState(6);
-  const [editTeamGoalHours, setEditTeamGoalHours] = useState('10');
   const [savingTeam, setSavingTeam] = useState(false);
+
+  const [allowedAppsOpen, setAllowedAppsOpen] = useState(false);
+  const [pinSetupOpen, setPinSetupOpen] = useState(false);
+  const [pendingAction, setPendingAction] = useState<'pause' | 'finish' | 'abandon' | null>(null);
+  const [coopUnlockOpen, setCoopUnlockOpen] = useState(false);
+  const [coopUnlockAction, setCoopUnlockAction] = useState<'pause' | 'finish' | 'abandon'>('abandon');
+  const [pendingPinIntent, setPendingPinIntent] = useState<'none' | 'join_round' | 'start_round'>('none');
+  const pendingStartCfgRef = useRef<RoomFocusConfig | null>(null);
+
+  // 若收到需要强锁密码的全队同步开卷信号，自动弹出个人密码设置
+  useEffect(() => {
+    if (!mp.pendingPinJoinRound) return;
+    setPendingPinIntent('join_round');
+    setPinSetupOpen(true);
+  }, [mp.pendingPinJoinRound]);
+
+  // 密码落盘后自动衔接「加入当前全队轮次」或「发起全队强锁轮次」，避免读取过期 settings
+  useEffect(() => {
+    if (pendingPinIntent === 'none' || !settings.focusLockPin) return;
+    const intent = pendingPinIntent;
+    const startCfg = pendingStartCfgRef.current;
+    pendingStartCfgRef.current = null;
+    setPendingPinIntent('none');
+    if (intent === 'join_round') {
+      mp.joinActiveGroupRound();
+    } else if (intent === 'start_round' && startCfg) {
+      void mp.startGroupFocus(startCfg);
+    }
+  }, [mp.joinActiveGroupRound, mp.startGroupFocus, pendingPinIntent, settings.focusLockPin]);
+
+  // 审批生效消费在 AppShell 中执行，此处仅同步收起弹窗
+  useEffect(() => {
+    if (mp.approvedUnlockRequest && active && mp.approvedUnlockRequest.sessionId === active.sessionId) {
+      setCoopUnlockOpen(false);
+      setPendingAction(null);
+    }
+  }, [active, mp.approvedUnlockRequest]);
+
+  const guardAction = useCallback(
+    (action: 'pause' | 'finish' | 'abandon') => {
+      if (action === 'pause' && active && !active.isRunning) {
+        togglePause();
+        return;
+      }
+      if (active?.forceLock && active.phase === 'focus') {
+        if (active.coopLockRequired && mp.coopLockAvailable && mp.snapshot && mp.user) {
+          setCoopUnlockAction(action);
+          setCoopUnlockOpen(true);
+          return;
+        }
+        setPendingAction(action);
+        return;
+      }
+      if (action === 'pause') togglePause();
+      else if (action === 'finish') finishNow();
+      else openAbandonModal();
+    },
+    [active, finishNow, mp.coopLockAvailable, mp.snapshot, mp.user, openAbandonModal, togglePause],
+  );
 
   const handleCopyCode = async (code: string) => {
     try {
@@ -54,6 +115,8 @@ export function MultiplayerPage() {
   const ConnIcon = connBadge.Icon;
 
   const isOwner = Boolean(mp.snapshot && mp.user && mp.snapshot.room.ownerId === mp.user.id);
+  const pinMode: 'custom' | 'random' = settings.focusLockPinMode ?? 'custom';
+  const pinReady = pinMode === 'random' || Boolean(settings.focusLockPin);
 
   return (
     <div className="space-y-4 pb-6 animate-fade-in">
@@ -219,9 +282,6 @@ export function MultiplayerPage() {
                     onClick={() => {
                       setEditTeamName(mp.snapshot!.room.name);
                       setEditTeamMax(mp.snapshot!.room.maxMembers);
-                      setEditTeamGoalHours(
-                        String(Math.max(1, Math.round(mp.snapshot!.room.weeklyGoalMin / 60))),
-                      );
                       setTeamModalOpen(true);
                     }}
                     className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:border-blue-300 hover:text-blue-700 dark:border-slate-700 dark:text-slate-300"
@@ -249,66 +309,62 @@ export function MultiplayerPage() {
                 </button>
               </div>
             </div>
-
-            <div className="mt-3 grid grid-cols-3 gap-1 rounded-2xl bg-slate-100 p-1 dark:bg-slate-800">
-              {([
-                ['wall', '状态墙', Users],
-                ['board', '排行榜', Trophy],
-                ['templates', '共享模板', Copy],
-              ] as const).map(([key, label, Icon]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setRoomTab(key)}
-                  className={`flex items-center justify-center gap-1 rounded-xl py-2 text-xs font-semibold transition ${
-                    roomTab === key
-                      ? 'bg-white text-blue-800 shadow-sm dark:bg-slate-900 dark:text-sky-300'
-                      : 'text-slate-500 dark:text-slate-400'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {label}
-                </button>
-              ))}
-            </div>
           </section>
 
-          {roomTab === 'wall' && (
-            <MemberStatusWall
-              members={mp.snapshot.members}
-              interactions={mp.snapshot.interactions}
-              currentUserId={mp.user.id}
+          {mp.roomFocusConfig && (
+            <GroupFocusPanel
               isOwner={isOwner}
-              onInteract={mp.interactWithMember}
-              onKick={mp.kickTeammate}
+              teamName={mp.snapshot.room.name}
+              roomConfig={mp.roomFocusConfig}
+              activeRound={mp.activeGroupRound}
+              serverOffsetMs={mp.serverOffsetMs}
+              activeFocus={active}
+              coopLockAvailable={mp.coopLockAvailable}
+              pendingUnlockRequest={mp.outgoingUnlockRequest}
+              allowedAppsCount={guard.allowedApps.length}
+              pinReady={pinReady}
+              pinMode={pinMode}
+              loading={mp.loading}
+              onSaveConfig={(cfg) => mp.updateTeam({ focusConfig: cfg })}
+              onStartGroupFocus={async (cfg) => {
+                const res = await mp.startGroupFocus(cfg);
+                if (res === 'need_pin') {
+                  pendingStartCfgRef.current = cfg;
+                  setPendingPinIntent('start_round');
+                  setPinSetupOpen(true);
+                }
+              }}
+              onStopGroupFocus={async () => {
+                await mp.stopGroupFocus();
+              }}
+              onJoinRound={() => {
+                const res = mp.joinActiveGroupRound();
+                if (res === 'need_pin') {
+                  setPendingPinIntent('join_round');
+                  setPinSetupOpen(true);
+                }
+              }}
+              onGuardAction={guardAction}
+              onOpenAllowedApps={() => setAllowedAppsOpen(true)}
+              onOpenPinSetup={() => {
+                setPendingPinIntent('none');
+                setPinSetupOpen(true);
+              }}
+              onOpenCoopUnlock={() => {
+                setCoopUnlockAction(mp.outgoingUnlockRequest?.action ?? 'abandon');
+                setCoopUnlockOpen(true);
+              }}
+              fallbackMotto={guard.lockMotto}
+              onLaunchAllowedApp={(pkg, name) => void guard.launchAllowedApp(pkg, name)}
             />
           )}
 
-          {roomTab === 'board' && (
-            <RoomLeaderboardTab
-              room={mp.snapshot.room}
-              weekKey={mp.snapshot.weekKey}
-              teamWeekMinutes={mp.snapshot.teamWeekMinutes}
-              members={mp.snapshot.members}
-              currentUserId={mp.user.id}
-              isOwner={isOwner}
-              onUpdateGoal={(weeklyGoalMin) => mp.updateTeam({ weeklyGoalMin })}
-            />
-          )}
-
-          {roomTab === 'templates' && (
-            <RoomTemplatesTab
-              localTemplates={templates}
-              roomTemplates={mp.snapshot.templates}
-              currentUserId={mp.user.id}
-              isOwner={isOwner}
-              authorLabel={mp.user.nickname}
-              onShareLocalTemplate={mp.publishTemplateToRoom}
-              onDeleteRoomTemplate={mp.removeRoomTemplate}
-              onSaveLocalTemplate={saveTemplate}
-              onToast={toast}
-            />
-          )}
+          <MemberStatusWall
+            members={mp.snapshot.members}
+            currentUserId={mp.user.id}
+            isOwner={isOwner}
+            onKick={mp.kickTeammate}
+          />
         </>
       )}
 
@@ -349,51 +405,34 @@ export function MultiplayerPage() {
               className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                人数上限（2~6 人）
-              </label>
-              <select
-                value={editTeamMax}
-                onChange={(e) => setEditTeamMax(Number(e.target.value))}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              >
-                {[2, 3, 4, 5, 6].map((n) => (
-                  <option
-                    key={n}
-                    value={n}
-                    disabled={n < (mp.snapshot?.members.length ?? 2)}
-                  >
-                    {n} 人
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                共同周目标（小时）
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={168}
-                value={editTeamGoalHours}
-                onChange={(e) => setEditTeamGoalHours(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm tabular-nums outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              />
-            </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              人数上限（2~6 人）
+            </label>
+            <select
+              value={editTeamMax}
+              onChange={(e) => setEditTeamMax(Number(e.target.value))}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              {[2, 3, 4, 5, 6].map((n) => (
+                <option
+                  key={n}
+                  value={n}
+                  disabled={n < (mp.snapshot?.members.length ?? 2)}
+                >
+                  {n} 人
+                </option>
+              ))}
+            </select>
           </div>
           <button
             type="button"
             disabled={savingTeam || !editTeamName.trim()}
             onClick={async () => {
-              const safeHours = Math.min(168, Math.max(1, Math.round(Number(editTeamGoalHours) || 10)));
               setSavingTeam(true);
               const ok = await mp.updateTeam({
                 name: editTeamName.trim(),
                 maxMembers: editTeamMax,
-                weeklyGoalMin: safeHours * 60,
               });
               setSavingTeam(false);
               if (ok) setTeamModalOpen(false);
@@ -404,6 +443,73 @@ export function MultiplayerPage() {
           </button>
         </div>
       </ModalShell>
+
+      <AllowedAppsModal
+        open={allowedAppsOpen}
+        selected={guard.allowedApps}
+        usageStatsGranted={guard.perms.usageStatsGranted}
+        accessibilityGranted={guard.perms.accessibilityGranted}
+        onRequestUsageAccess={guard.requestUsageAccess}
+        onClose={() => setAllowedAppsOpen(false)}
+        onSave={guard.saveAllowedApps}
+      />
+
+      <PinLockModal
+        open={pinSetupOpen}
+        mode="setup"
+        onClose={() => {
+          setPinSetupOpen(false);
+          setPendingPinIntent('none');
+          pendingStartCfgRef.current = null;
+          mp.clearPendingPinJoinRound();
+        }}
+        onSuccess={async (pin) => {
+          await guard.savePinOnly(pin);
+          setPinSetupOpen(false);
+          mp.clearPendingPinJoinRound();
+        }}
+      />
+
+      <PinLockModal
+        open={pendingAction !== null}
+        mode="verify"
+        expectedPin={active?.activeLockPin ?? ''}
+        pinMode={active?.activeLockPinMode ?? 'custom'}
+        lockMotto={active?.lockMotto ?? guard.lockMotto}
+        cooldownKey={`focus_${active?.sessionId ?? 'verify'}`}
+        actionLabel={
+          pendingAction === 'pause'
+            ? '暂停专注'
+            : pendingAction === 'finish'
+              ? '提前结算'
+              : '放弃专注'
+        }
+        onClose={() => setPendingAction(null)}
+        onSuccess={() => {
+          const act = pendingAction;
+          setPendingAction(null);
+          if (act === 'pause') togglePause();
+          else if (act === 'finish') finishNow();
+          else if (act === 'abandon') openAbandonModal();
+        }}
+      />
+
+      {active && mp.snapshot && mp.user && (
+        <CoopUnlockModal
+          open={coopUnlockOpen}
+          action={coopUnlockAction}
+          sessionId={active.sessionId}
+          expectedPin={active.activeLockPin ?? ''}
+          pinMode={active.activeLockPinMode ?? 'custom'}
+          lockMotto={active.lockMotto ?? guard.lockMotto}
+          members={mp.snapshot.members}
+          currentUserId={mp.user.id}
+          pendingRequest={mp.outgoingUnlockRequest}
+          onClose={() => setCoopUnlockOpen(false)}
+          onSubmitRequest={mp.requestCoopUnlock}
+          onCancelRequest={mp.cancelCoopUnlock}
+        />
+      )}
     </div>
   );
 }

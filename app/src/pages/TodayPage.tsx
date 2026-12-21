@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { useAppData } from '../context/AppDataContext';
 import { useFocus } from '../context/FocusContext';
+import { useMultiplayer } from '../context/MultiplayerContext';
+import { resolveEffectiveFocusRule } from '../utils/multiplayerApi';
 import { SubjectIcon } from '../components/SubjectIcon';
 import { CountdownCard } from '../components/today/CountdownCard';
 import { TaskFormModal } from '../components/today/TaskFormModal';
@@ -48,9 +50,52 @@ export function TodayPage() {
     useProtectCardForDate,
     widgetLaunchSignal,
     clearWidgetLaunchSignal,
+    setActiveTab,
     toast,
   } = useAppData();
   const { startFocus } = useFocus();
+  const mp = useMultiplayer();
+
+  const startWithGroupRule = (opts: {
+    mode: 'pomodoro' | 'micro5';
+    targetDurationSec: number;
+    taskId?: string;
+    taskTitle: string;
+    subjectId: string;
+    sourceMicroStep?: string;
+  }) => {
+    if (!mp.roomFocusConfig) {
+      startFocus(opts);
+      return;
+    }
+    const rule = resolveEffectiveFocusRule(
+      {
+        mode: opts.mode,
+        durationMin: Math.round(opts.targetDurationSec / 60),
+        strictMode: Boolean(settings.strictModeDefault),
+        forceLock: Boolean(settings.forceLockDefault),
+        leaveGraceSec: settings.leaveGraceSec,
+      },
+      mp.roomFocusConfig,
+    );
+    if (rule.forceLock && (settings.focusLockPinMode ?? 'custom') === 'custom' && !settings.focusLockPin) {
+      toast('全组开启了强制锁机，请先设置 4~6 位纯数字解锁密码', 'warning');
+      setActiveTab('focus');
+      return;
+    }
+    startFocus({
+      mode: rule.mode,
+      targetDurationSec: rule.targetDurationSec,
+      taskId: opts.taskId,
+      taskTitle: opts.taskTitle,
+      subjectId: opts.subjectId,
+      strictMode: rule.strictMode,
+      forceLock: rule.forceLock,
+      coopLockRequired: Boolean(rule.forceLock && mp.coopLockAvailable),
+      leaveGraceSec: rule.leaveGraceSec,
+      sourceMicroStep: opts.sourceMicroStep,
+    });
+  };
 
   const [viewOffset, setViewOffset] = useState<-1 | 0 | 1>(0);
   const [filterSubjectId, setFilterSubjectId] = useState<string>('all');
@@ -430,7 +475,7 @@ export function TodayPage() {
                           <button
                             type="button"
                             onClick={() =>
-                              startFocus({
+                              startWithGroupRule({
                                 mode: 'pomodoro',
                                 targetDurationSec: Math.min(180, Math.max(5, task.estimatedMinutes)) * 60,
                                 taskId: task.id,
@@ -504,7 +549,7 @@ export function TodayPage() {
         subjectMap={subjectMap}
         onClose={() => setMicroModalOpen(false)}
         onStartMicro5={(opts) =>
-          startFocus({ mode: 'micro5', targetDurationSec: 300, ...opts })
+          startWithGroupRule({ mode: 'micro5', targetDurationSec: 300, ...opts })
         }
       />
     </div>
