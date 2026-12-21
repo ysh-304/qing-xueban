@@ -193,6 +193,7 @@ export function createDefaultSettings(): AppSettings {
     protectCardMonthKey: getLocalMonthKey(),
     protectCardsRemaining: 2,
     reliabilityScore: 100,
+    multiplayerEnabled: false,
   };
 }
 

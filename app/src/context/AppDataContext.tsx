@@ -49,7 +49,7 @@ import {
 import { buildWidgetSnapshot, consumeWidgetPending, syncWidgetSnapshot } from '../utils/widgetBridge';
 import { ToastOverlay, type ToastItem } from '../components/ToastOverlay';
 
-export type TabKey = 'today' | 'focus' | 'review' | 'profile';
+export type TabKey = 'today' | 'focus' | 'multiplayer' | 'review' | 'profile';
 
 export interface WidgetLaunchSignal {
   type: 'new_task' | 'micro5';

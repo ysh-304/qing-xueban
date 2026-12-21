@@ -1,0 +1,13 @@
+services:
+  qingxueban-server:
+    build: .
+    container_name: qingxueban-server
+    restart: unless-stopped
+    ports:
+      - "3780:3780"
+    environment:
+      PORT: "3780"
+      HOST: "0.0.0.0"
+      DB_PATH: "/app/data/qingxueban.db"
+    volumes:
+      - ./data:/app/data

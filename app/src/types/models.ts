@@ -175,6 +175,11 @@ export interface AppSettings {
   displayName?: string;
   reliabilityScore?: number;
   activePartnerCode?: string;
+  multiplayerEnabled?: boolean;
+  multiplayerServerUrl?: string;
+  multiplayerToken?: string;
+  multiplayerRoomCode?: string;
+  multiplayerAvatarColor?: string;
 }
 
 /** 进行中的专注会话持久化状态（防止锁屏或杀后台丢失） */

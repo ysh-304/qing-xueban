@@ -1,0 +1,166 @@
+import { describe, expect, it } from 'vitest';
+import { createDefaultSettings } from '../db/defaults';
+import type { DailySummary, FocusSession, StudyTask } from '../types/models';
+import {
+  computeLocalStudyStats,
+  getIsoWeekKey,
+  getWeekDateKeys,
+  normalizeServerUrl,
+  toWebSocketUrl,
+} from './multiplayerApi';
+import { decodeTemplateShareCode, encodeTemplateShareCode } from './templateShareCode';
+
+describe('多人共学模式单人默认隔离与工具函数', () => {
+  it('默认设置必须关闭多人模式，确保 100% 保持单人离线行为', () => {
+    const settings = createDefaultSettings();
+    expect(settings.multiplayerEnabled).toBe(false);
+  });
+
+  it('模板口令支持中文往返编解码、混杂文本提取与异常拒收', () => {
+    const code = encodeTemplateShareCode(
+      {
+        name: '考研高数晚自习',
+        category: '考研',
+        description: '两小时黄金时段',
+        items: [
+          { title: '线代特征值习题', subjectId: 'math', estimatedMinutes: 50, microStep: '先抄第 1 题' },
+          { title: '英语阅读一篇', subjectId: 'english', estimatedMinutes: 25 },
+        ],
+      },
+      '小林',
+    );
+    expect(code.startsWith('QXB-TPL-1:')).toBe(true);
+
+    const parsed = decodeTemplateShareCode(`这是我整理的自习节奏：${code} 欢迎直接导入！`);
+    expect(parsed.name).toBe('考研高数晚自习');
+    expect(parsed.authorLabel).toBe('小林');
+    expect(parsed.items).toHaveLength(2);
+    expect(parsed.items[0].estimatedMinutes).toBe(50);
+
+    expect(() => decodeTemplateShareCode('无效文本')).toThrow();
+    expect(() => decodeTemplateShareCode('QXB-TPL-1:###损坏###')).toThrow();
+  });
+
+  it('服务器地址规范化与 WebSocket URL 转换正确', () => {
+    expect(normalizeServerUrl('192.168.1.100:3780/')).toBe('http://192.168.1.100:3780');
+    expect(normalizeServerUrl('https://qxb.example.com///')).toBe('https://qxb.example.com');
+    expect(toWebSocketUrl('http://192.168.1.100:3780', 'abc 123')).toBe(
+      'ws://192.168.1.100:3780/ws?token=abc%20123',
+    );
+    expect(toWebSocketUrl('https://qxb.example.com', 'tok')).toBe(
+      'wss://qxb.example.com/ws?token=tok',
+    );
+    expect(() => normalizeServerUrl('ftp://bad.host')).toThrow();
+  });
+
+  it('ISO 周键与今日/本周学习统计聚合准确', () => {
+    // 2026-12-21 为周一
+    expect(getWeekDateKeys('2026-12-21')).toEqual([
+      '2026-12-21',
+      '2026-12-22',
+      '2026-12-23',
+      '2026-12-24',
+      '2026-12-25',
+      '2026-12-26',
+      '2026-12-27',
+    ]);
+    expect(getIsoWeekKey('2026-12-21')).toBe(getIsoWeekKey('2026-12-27'));
+
+    const sessions: FocusSession[] = [
+      {
+        id: 's1',
+        taskTitleSnapshot: '高数',
+        subjectId: 'math',
+        dateKey: '2026-12-21',
+        mode: 'pomodoro',
+        targetDurationSec: 1500,
+        effectiveDurationSec: 1500,
+        startedAt: 1,
+        endedAt: 2,
+        pausedTotalSec: 0,
+        strictMode: false,
+        distractionCount: 0,
+        distractionTotalSec: 0,
+        status: 'completed',
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      {
+        id: 's2',
+        taskTitleSnapshot: '英语',
+        subjectId: 'english',
+        dateKey: '2026-12-22',
+        mode: 'countdown',
+        targetDurationSec: 1800,
+        effectiveDurationSec: 1800,
+        startedAt: 3,
+        endedAt: 4,
+        pausedTotalSec: 0,
+        strictMode: true,
+        distractionCount: 0,
+        distractionTotalSec: 0,
+        status: 'completed',
+        createdAt: 3,
+        updatedAt: 3,
+      },
+      {
+        id: 's3',
+        taskTitleSnapshot: '上周记录',
+        subjectId: 'math',
+        dateKey: '2026-12-19',
+        mode: 'pomodoro',
+        targetDurationSec: 3600,
+        effectiveDurationSec: 3600,
+        startedAt: 5,
+        endedAt: 6,
+        pausedTotalSec: 0,
+        strictMode: false,
+        distractionCount: 0,
+        distractionTotalSec: 0,
+        status: 'completed',
+        createdAt: 5,
+        updatedAt: 5,
+      },
+    ];
+    const tasks: StudyTask[] = [
+      {
+        id: 't1',
+        title: '背单词',
+        subjectId: 'english',
+        dateKey: '2026-12-21',
+        estimatedMinutes: 25,
+        priority: 'medium',
+        completed: true,
+        sortOrder: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    const summaries: DailySummary[] = [
+      {
+        dateKey: '2026-12-21',
+        totalEffectiveSec: 1500,
+        completedSessions: 1,
+        completedTasks: 1,
+        distractionCount: 0,
+        focusScore: 91,
+        goalMet: true,
+        protectedByCard: false,
+        updatedAt: 1,
+      },
+    ];
+
+    const stats = computeLocalStudyStats({
+      todayKey: '2026-12-21',
+      sessions,
+      tasks,
+      dailySummaries: summaries,
+      streakDays: 4,
+    });
+    expect(stats.todayMinutes).toBe(25);
+    expect(stats.weekMinutes).toBe(55);
+    expect(stats.todayScore).toBe(91);
+    expect(stats.todayTasksDone).toBe(1);
+    expect(stats.streakDays).toBe(4);
+  });
+});

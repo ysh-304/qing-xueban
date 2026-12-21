@@ -1,0 +1,282 @@
+import type { DailySummary, FocusSession, PlanTemplateItem, StudyTask } from '../types/models';
+import type {
+  InteractionKind,
+  MultiplayerUser,
+  PresenceReportPayload,
+  RoomInteraction,
+  RoomSharedTemplate,
+  RoomSnapshot,
+} from '../types/multiplayer';
+import { shiftDateKey } from './dateAndStats';
+
+const REQUEST_TIMEOUT_MS = 8000;
+
+export class MultiplayerApiError extends Error {
+  status: number;
+  retryAfterSec?: number;
+
+  constructor(message: string, status = 0, retryAfterSec?: number) {
+    super(message);
+    this.status = status;
+    this.retryAfterSec = retryAfterSec;
+  }
+}
+
+/** 规范化用户输入的共学服务端地址（支持 http / https，自动去尾斜杠） */
+export function normalizeServerUrl(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) throw new Error('请填写服务端地址');
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) && !/^https?:\/\//i.test(trimmed)) {
+    throw new Error('仅支持 http:// 或 https:// 地址');
+  }
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    throw new Error('服务器地址格式不正确，例如 http://192.168.1.100:3780');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('仅支持 http:// 或 https:// 地址');
+  }
+  if (!parsed.hostname) {
+    throw new Error('服务器地址缺少主机名或 IP');
+  }
+  return `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/g, '')}`;
+}
+
+/** 将 HTTP(S) 服务地址转为 WebSocket 实时连接地址 */
+export function toWebSocketUrl(serverUrl: string, token: string): string {
+  const normalized = normalizeServerUrl(serverUrl);
+  const wsBase = normalized.replace(/^http/i, 'ws');
+  return `${wsBase}/ws?token=${encodeURIComponent(token)}`;
+}
+
+/** 计算给定 YYYY-MM-DD 对应的 ISO 周键（YYYY-Www） */
+export function getIsoWeekKey(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  const dayNum = dt.getDay() || 7;
+  dt.setDate(dt.getDate() + 4 - dayNum);
+  const yearStart = new Date(dt.getFullYear(), 0, 1);
+  const weekNo = Math.ceil(((dt.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${dt.getFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+/** 获取指定日期所在自然周（周一至周日）的 7 个日期键 */
+export function getWeekDateKeys(todayKey: string): string[] {
+  const [y, m, d] = todayKey.split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  const dayNum = dt.getDay() || 7; // 周一=1 ... 周日=7
+  const mondayOffset = 1 - dayNum;
+  const mondayKey = shiftDateKey(todayKey, mondayOffset);
+  return Array.from({ length: 7 }, (_, i) => shiftDateKey(mondayKey, i));
+}
+
+/** 汇总本机今日与本周学习指标用于上报小队 */
+export function computeLocalStudyStats(params: {
+  todayKey: string;
+  sessions: FocusSession[];
+  tasks: StudyTask[];
+  dailySummaries: DailySummary[];
+  streakDays: number;
+}): {
+  weekKey: string;
+  todayMinutes: number;
+  todayScore: number;
+  todayTasksDone: number;
+  weekMinutes: number;
+  streakDays: number;
+} {
+  const { todayKey, sessions, tasks, dailySummaries, streakDays } = params;
+  const weekDateSet = new Set(getWeekDateKeys(todayKey));
+  let todaySec = 0;
+  let weekSec = 0;
+  for (const s of sessions) {
+    if (s.status !== 'completed') continue;
+    if (s.dateKey === todayKey) todaySec += s.effectiveDurationSec;
+    if (weekDateSet.has(s.dateKey)) weekSec += s.effectiveDurationSec;
+  }
+  const todayTasksDone = tasks.filter((t) => t.dateKey === todayKey && t.completed).length;
+  const todaySummary = dailySummaries.find((item) => item.dateKey === todayKey);
+  return {
+    weekKey: getIsoWeekKey(todayKey),
+    todayMinutes: Math.round(todaySec / 60),
+    todayScore: todaySummary?.focusScore ?? 0,
+    todayTasksDone,
+    weekMinutes: Math.round(weekSec / 60),
+    streakDays: Math.max(0, streakDays),
+  };
+}
+
+async function requestJson<T>(
+  serverUrl: string,
+  path: string,
+  opts: { method?: string; token?: string; body?: unknown } = {},
+): Promise<T> {
+  const base = normalizeServerUrl(serverUrl);
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+    const res = await fetch(`${base}${path}`, {
+      method: opts.method ?? 'GET',
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let data: Record<string, unknown> = {};
+    if (text) {
+      try {
+        data = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        data = {};
+      }
+    }
+    if (!res.ok) {
+      const msg = typeof data.error === 'string' ? data.error : `请求失败（HTTP ${res.status}）`;
+      const retry = typeof data.retryAfterSec === 'number' ? data.retryAfterSec : undefined;
+      throw new MultiplayerApiError(msg, res.status, retry);
+    }
+    return data as T;
+  } catch (err) {
+    if (err instanceof MultiplayerApiError) throw err;
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new MultiplayerApiError('连接服务端超时，请确认地址正确且服务已启动');
+    }
+    throw new MultiplayerApiError('无法连接服务端，请检查网络或服务器地址');
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export function pingServer(serverUrl: string) {
+  return requestJson<{ ok: boolean; protocolVersion: number; serverTime: number }>(
+    serverUrl,
+    '/api/health',
+  );
+}
+
+export function registerProfile(serverUrl: string, nickname: string, avatarColor: string) {
+  return requestJson<{ token: string; user: MultiplayerUser }>(serverUrl, '/api/auth/register', {
+    method: 'POST',
+    body: { nickname, avatarColor },
+  });
+}
+
+export function updateProfile(
+  serverUrl: string,
+  token: string,
+  patch: { nickname?: string; avatarColor?: string },
+) {
+  return requestJson<{ user: MultiplayerUser }>(serverUrl, '/api/auth/profile', {
+    method: 'PATCH',
+    token,
+    body: patch,
+  });
+}
+
+export function fetchMe(serverUrl: string, token: string) {
+  return requestJson<{ user: MultiplayerUser; snapshot: RoomSnapshot | null }>(serverUrl, '/api/me', {
+    token,
+  });
+}
+
+export function createRoom(
+  serverUrl: string,
+  token: string,
+  payload: { name: string; maxMembers: number; weeklyGoalMin: number },
+) {
+  return requestJson<{ snapshot: RoomSnapshot }>(serverUrl, '/api/rooms', {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
+export function joinRoom(serverUrl: string, token: string, code: string) {
+  return requestJson<{ snapshot: RoomSnapshot }>(serverUrl, '/api/rooms/join', {
+    method: 'POST',
+    token,
+    body: { code },
+  });
+}
+
+export function updateRoom(
+  serverUrl: string,
+  token: string,
+  roomCode: string,
+  patch: { name?: string; maxMembers?: number; weeklyGoalMin?: number },
+) {
+  return requestJson<{ snapshot: RoomSnapshot }>(
+    serverUrl,
+    `/api/rooms/${encodeURIComponent(roomCode)}`,
+    { method: 'PATCH', token, body: patch },
+  );
+}
+
+export function leaveRoom(serverUrl: string, token: string, roomCode: string) {
+  return requestJson<{ ok: boolean; roomDeleted: boolean; nextOwnerId: string | null }>(
+    serverUrl,
+    `/api/rooms/${encodeURIComponent(roomCode)}/leave`,
+    { method: 'POST', token },
+  );
+}
+
+export function kickMember(serverUrl: string, token: string, roomCode: string, userId: string) {
+  return requestJson<{ ok: boolean }>(
+    serverUrl,
+    `/api/rooms/${encodeURIComponent(roomCode)}/kick`,
+    { method: 'POST', token, body: { userId } },
+  );
+}
+
+export function pushPresence(serverUrl: string, token: string, payload: PresenceReportPayload) {
+  return requestJson<{ ok: boolean; serverTime: number }>(serverUrl, '/api/presence', {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
+export function sendInteraction(
+  serverUrl: string,
+  token: string,
+  roomCode: string,
+  payload: { toUserId?: string | null; kind: InteractionKind; message?: string },
+) {
+  return requestJson<{ interaction: RoomInteraction }>(
+    serverUrl,
+    `/api/rooms/${encodeURIComponent(roomCode)}/interact`,
+    { method: 'POST', token, body: payload },
+  );
+}
+
+export function shareRoomTemplate(
+  serverUrl: string,
+  token: string,
+  roomCode: string,
+  payload: { name: string; category: string; description?: string; items: PlanTemplateItem[] },
+) {
+  return requestJson<{ template: RoomSharedTemplate }>(
+    serverUrl,
+    `/api/rooms/${encodeURIComponent(roomCode)}/templates`,
+    { method: 'POST', token, body: payload },
+  );
+}
+
+export function deleteRoomTemplate(
+  serverUrl: string,
+  token: string,
+  roomCode: string,
+  templateId: string,
+) {
+  return requestJson<{ ok: boolean }>(
+    serverUrl,
+    `/api/rooms/${encodeURIComponent(roomCode)}/templates/${encodeURIComponent(templateId)}`,
+    { method: 'DELETE', token },
+  );
+}

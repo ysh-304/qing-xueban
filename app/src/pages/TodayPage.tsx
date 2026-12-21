@@ -484,6 +484,7 @@ export function TodayPage() {
         todayKey={selectedDateKey}
         onClose={() => setTplModalOpen(false)}
         onImport={importTemplateToDate}
+        onSaveSharedTemplate={saveTemplate}
         onToast={toast}
       />
 

@@ -1,6 +1,8 @@
+import { useEffect } from 'react';
 import { Loader2 } from 'lucide-react';
 import { AppDataProvider, useAppData } from './context/AppDataContext';
 import { FocusProvider } from './context/FocusContext';
+import { MultiplayerProvider, useMultiplayer } from './context/MultiplayerContext';
 import { BottomNav } from './components/BottomNav';
 import { FloatingFocusPill } from './components/FloatingFocusPill';
 import { FocusFinishModal } from './components/FocusFinishModal';
@@ -8,12 +10,21 @@ import { UpdateModal } from './components/UpdateModal';
 import { useAppUpdater } from './hooks/useAppUpdater';
 import { TodayPage } from './pages/TodayPage';
 import { FocusPage } from './pages/FocusPage';
+import { MultiplayerPage } from './pages/MultiplayerPage';
 import { ReviewPage } from './pages/ReviewPage';
 import { ProfilePage } from './pages/ProfilePage';
 
 function AppShell() {
-  const { ready, activeTab, toast } = useAppData();
+  const { ready, activeTab, setActiveTab, settings, toast } = useAppData();
+  const mp = useMultiplayer();
   const updater = useAppUpdater(toast);
+  const mpEnabled = Boolean(settings.multiplayerEnabled);
+
+  useEffect(() => {
+    if (!mpEnabled && activeTab === 'multiplayer') {
+      setActiveTab('profile');
+    }
+  }, [activeTab, mpEnabled, setActiveTab]);
 
   if (!ready) {
     return (
@@ -30,6 +41,7 @@ function AppShell() {
       <main className="mx-auto max-w-2xl px-4 pb-24 pt-3">
         {activeTab === 'today' && <TodayPage />}
         {activeTab === 'focus' && <FocusPage />}
+        {activeTab === 'multiplayer' && mpEnabled && <MultiplayerPage />}
         {activeTab === 'review' && <ReviewPage />}
         {activeTab === 'profile' && (
           <ProfilePage
@@ -42,7 +54,12 @@ function AppShell() {
           />
         )}
       </main>
-      <BottomNav hasAppUpdate={Boolean(updater.latestRelease?.hasUpdate)} />
+      <BottomNav
+        hasAppUpdate={Boolean(updater.latestRelease?.hasUpdate)}
+        multiplayerEnabled={mpEnabled}
+        multiplayerUnread={mp.unreadCount}
+        multiplayerOnline={mp.connectionState === 'connected'}
+      />
       <FocusFinishModal />
       <UpdateModal
         open={updater.updateModalOpen}
@@ -59,7 +76,9 @@ export default function App() {
   return (
     <AppDataProvider>
       <FocusProvider>
-        <AppShell />
+        <MultiplayerProvider>
+          <AppShell />
+        </MultiplayerProvider>
       </FocusProvider>
     </AppDataProvider>
   );

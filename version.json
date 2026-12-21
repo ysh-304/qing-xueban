@@ -1,7 +1,0 @@
-{
-    "version":  "1.9.0",
-    "publishedAt":  "2026-12-20",
-    "notes":  "1. 同步轻账本 v2.4.0 原生免 CORS 全源并发更新引擎（新增 ApkUpdaterPlugin.fetchText，淘汰 testingcf/fastly jsdelivr 与 ghfast/ghproxy.net，改为 edgeone/gh-proxy.org/gh-proxy.com/cdn.jsdelivr/raw/v6/github API 并发取最高版本号）\n2. 新增切回前台 60 秒节流自动检测更新，保留底部「我的」红点提示\n3. 升级 GitHub 发布脚本：新增 jsDelivr 缓存刷新、国内更新源与 APK PK头自动验收、发版后自动清理旧版 APK",
-    "apkUrl":  "https://github.com/ysh-304/qing-xueban/releases/download/v1.9.0/QingXueBan-v1.9.0.apk",
-    "releasePageUrl":  "https://github.com/ysh-304/qing-xueban/releases/tag/v1.9.0"
-}

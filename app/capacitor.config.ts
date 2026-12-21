@@ -5,7 +5,7 @@ const config: CapacitorConfig = {
   appName: '轻学伴',
   webDir: 'dist',
   android: {
-    allowMixedContent: false,
+    allowMixedContent: true,
     backgroundColor: '#F5F7FB',
   },
   plugins: {
